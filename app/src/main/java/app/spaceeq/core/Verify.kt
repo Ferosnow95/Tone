@@ -1,7 +1,7 @@
 package app.spaceeq.core
 
 /** Result of looking for one of our effects in the audio_flinger dump. */
-data class EffectCheck(val present: Boolean, val enabled: Boolean?, val weHaveControl: Boolean, val holderPid: Int?) {
+data class EffectCheck(val present: Boolean, val enabled: Boolean?, val weHaveControl: Boolean, val holderPid: Int?, val matchedId: Int? = null, val dumpIds: List<Int> = emptyList()) {
     val healthyWhenWanted get() = present && enabled == true && weHaveControl
 }
 
@@ -11,6 +11,20 @@ object Verify {
         val mine = e.clients.firstOrNull { it.pid == myPid }
         val other = e.clients.firstOrNull { it.control && it.pid != myPid }
         return EffectCheck(true, e.enabled, mine?.control == true, other?.pid)
+    }
+
+    /**
+     * Finds our effect in the dump by the id we hold, and otherwise by our pid plus the effect type on that session,
+     * so a stale cached id cannot hide a live effect.
+     */
+    fun locate(af: AfDump, heldId: Int?, session: Int, typeUuid: String?, myPid: Int): EffectCheck {
+        val mine = af.effects.filter { it.session == session && it.clients.any { c -> c.pid == myPid } && (typeUuid == null || it.type.equals(typeUuid, true)) }
+        val ids = mine.mapNotNull { it.id }
+        val e = mine.firstOrNull { it.id == heldId } ?: heldId?.let { id -> af.effects.firstOrNull { it.id == id } } ?: mine.firstOrNull()
+            ?: return EffectCheck(false, null, false, null, null, ids)
+        val me = e.clients.firstOrNull { it.pid == myPid }
+        val other = e.clients.firstOrNull { it.control && it.pid != myPid }
+        return EffectCheck(true, e.enabled, me?.control == true, other?.pid, e.id, ids)
     }
 
     /** Package behind a pid: Global session refs first, then the caller-supplied lookup. */

@@ -59,4 +59,17 @@ class EngineLogicTest {
         assertTrue(c.primary.green > c.primary.red)
         assertTrue(c.bg.green < .1f)
     }
+
+    @Test fun locateFindsOurEffectByPidAndTypeEvenWithAStaleId() {
+        val dp = real.effects.first { it.clients.any { c -> c.pid == 27040 && c.control } }
+        val byType = Verify.locate(real, 424242, dp.session!!, dp.type, 27040)
+        assertTrue(byType.present); assertEquals(dp.id, byType.matchedId); assertTrue(byType.dumpIds.contains(dp.id))
+        assertFalse(Verify.locate(real, dp.id, dp.session!!, "00000000-0000-0000-0000-000000000000", 1).let { it.present && it.weHaveControl })
+    }
+
+    @Test fun effectBlockIsExtractedFromTheDump() {
+        val text = javaClass.classLoader!!.getResource("real_flinger.txt")!!.readText()
+        val b = Parsers.effectBlock(text, 10003)
+        assertTrue(b.startsWith("\tEffect ID 10003:") && b.contains("Insert Environmental Reverb") && !b.contains("Effect ID 10011:"))
+    }
 }

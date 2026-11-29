@@ -100,6 +100,16 @@ object Parsers {
         return out
     }
 
+    /** The raw dump block for one effect id (from its "Effect ID n:" line to the next effect), for diagnostics. */
+    fun effectBlock(text: String, id: Int): String {
+        val lines = text.lines()
+        val start = lines.indexOfFirst { it.trim() == "Effect ID $id:" }
+        if (start < 0) return "(no block for effect $id)"
+        var end = start + 1
+        while (end < lines.size && !Regex("""^\s*Effect ID \d+:""").containsMatchIn(lines[end])) end++
+        return lines.subList(start, end).joinToString("\n")
+    }
+
     fun parseAudioFlinger(text: String): AfDump {
         val threads = ArrayList<AfThread>()
         val effects = ArrayList<AfEffect>()

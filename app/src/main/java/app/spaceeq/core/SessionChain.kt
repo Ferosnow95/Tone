@@ -23,6 +23,12 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
     val touchedAt = LongArray(4)
     @Volatile var lastAssertAt = 0L
     @Volatile var retryStep = 0
+    /** Consecutive watchdog misses of "not enabled" per slot, and the last enable return code we got. */
+    val misses = IntArray(4)
+    val lastEnableRc = IntArray(4) { -1 }
+    val dumpLogged = HashSet<Int>()
+    val lastDumpIds = Array(4) { emptyList<Int>() }
+    val lastDumpMatch = arrayOfNulls<Int>(4)
     fun recentlyTouched(i: Int, ms: Long = SELF_MS) = System.currentTimeMillis() - touchedAt.getOrElse(i) { 0L } < ms
     private fun touchAll() { val n = System.currentTimeMillis(); for (i in touchedAt.indices) touchedAt[i] = n }
     var wanted = BooleanArray(4)
@@ -147,6 +153,7 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
             s.fx?.let { fx ->
                 if (changed("${s.name}.enabled", wanted[i].toString(), force)) {
                     val r = runCatching { fx.setEnabled(wanted[i]) }.getOrDefault(-999)
+                    lastEnableRc[i] = r
                     val en = runCatching { fx.enabled }.getOrNull()
                     if (r != AudioEffect.SUCCESS) notes += "${s.name} enable=$r" else last["${s.name}.enabled"] = wanted[i].toString()
                     rec(s.name, "enabled", wanted[i].toString(), r.toString(), "enabled=$en hasControl=${runCatching { fx.hasControl() }.getOrNull()}", en != null && en != wanted[i])
@@ -190,12 +197,26 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         }.onFailure { notes += "EQ params: ${it.message}"; rec("Equalizer", "push", "-", "exception", it.message ?: "", true) }
     }
 
+    /** Releases one slot's effect and creates it again; returns (old id, new id). The caller pushes the plan afterwards. */
+    fun recreateSlot(i: Int): Pair<Int?, Int?> {
+        val s = slots[i]
+        val old = s.fx?.let { runCatching { it.id }.getOrNull() }
+        s.fx?.let { runCatching { it.setEnabled(false) }; runCatching { it.release() } }
+        s.fx = null; forget(s.name); misses[i] = 0; lastEnableRc[i] = -1
+        ensure()
+        val new = s.fx?.let { runCatching { it.id }.getOrNull() }
+        return old to new
+    }
+
     /** State of each effect for the diagnostics export. */
     fun describe(): org.json.JSONObject {
         val arr = org.json.JSONArray()
         for (s in slots) {
             val o = org.json.JSONObject().put("name", s.name).put("created", s.fx != null).put("createError", s.error ?: org.json.JSONObject.NULL).put("requestedPriority", Int.MAX_VALUE)
             s.fx?.let { fx ->
+                val si = slots.indexOf(s)
+                o.put("heldId", runCatching { fx.id }.getOrNull() ?: org.json.JSONObject.NULL).put("lastDumpIds", org.json.JSONArray(lastDumpIds[si])).put("lastDumpMatchedId", lastDumpMatch[si] ?: org.json.JSONObject.NULL)
+                    .put("watchdogMisses", misses[si]).put("lastEnableRc", lastEnableRc[si])
                 o.put("id", runCatching { fx.id }.getOrNull() ?: org.json.JSONObject.NULL).put("hasControl", runCatching { fx.hasControl() }.getOrNull() ?: org.json.JSONObject.NULL)
                     .put("enabled", runCatching { fx.enabled }.getOrNull() ?: org.json.JSONObject.NULL)
                 runCatching { fx.descriptor }.getOrNull()?.let { d -> o.put("descriptor", org.json.JSONObject().put("name", d.name).put("implementor", d.implementor).put("type", d.type.toString()).put("uuid", d.uuid.toString()).put("connectMode", d.connectMode)) }

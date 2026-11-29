@@ -72,6 +72,7 @@ object Engine {
     private val broadcastSessions = ConcurrentHashMap<Int, String>()
     @Volatile private var lastAf: AfDump? = null
     @Volatile private var lastAfAt = 0L
+    @Volatile private var lastAfText = ""
     @Volatile private var lastCodec: String? = null
     private var pollCount = 0
 
@@ -259,7 +260,7 @@ object Engine {
         if (Shell.ready) {
             val (aud, af) = fetchDump()
             afText = af
-            afd = Parsers.parseAudioFlinger(af); lastAf = afd; lastAfAt = System.currentTimeMillis()
+            afd = Parsers.parseAudioFlinger(af); lastAf = afd; lastAfText = af; lastAfAt = System.currentTimeMillis()
             cfgs = Parsers.parsePlayback(aud).filter { it.started }
         }
         val found = LinkedHashMap<String, Player>()   // key pkg|session
@@ -451,7 +452,7 @@ object Engine {
         if (!Shell.ready) return
         if (System.currentTimeMillis() - lastAfAt > 1500) {
             val af = Shell.exec("dumpsys media.audio_flinger").out
-            lastAf = Parsers.parseAudioFlinger(af); lastAfAt = System.currentTimeMillis()
+            lastAf = Parsers.parseAudioFlinger(af); lastAfText = af; lastAfAt = System.currentTimeMillis()
         }
         val af = lastAf ?: return
         lock.withLock {
@@ -467,12 +468,22 @@ object Engine {
                     // our own change is still settling
                     if (c.recentlyTouched(i)) return@forEachIndexed
                     val id = runCatching { fx.id }.getOrNull() ?: run { problems += "${s.name} dead"; return@forEachIndexed }
-                    val chk = Verify.check(af, id, myPid)
+                    val type = runCatching { fx.descriptor.type.toString() }.getOrNull()
+                    val chk = Verify.locate(af, id, c.session, type, myPid)
+                    c.lastDumpIds[i] = chk.dumpIds; c.lastDumpMatch[i] = chk.matchedId
+                    val idNote = "held id $id, dump ids ${chk.dumpIds.ifEmpty { "none" }}"
                     when {
-                        !chk.present -> problems += "${s.name} not in dump"
-                        chk.holderPid != null -> { problems += "${s.name} no control"; holderPid = holderPid ?: chk.holderPid; if (holderEffect.isEmpty()) holderEffect = s.name }
-                        !chk.weHaveControl -> problems += "${s.name} no control (self)"
-                        c.wanted[i] && chk.enabled != true -> problems += "${s.name} not enabled (self)"
+                        !chk.present -> { problems += "${s.name} not in dump ($idNote)"; if (c.wanted[i]) selfMiss(c, i, s.name, id, idNote) }
+                        chk.holderPid != null -> { problems += "${s.name} no control ($idNote)"; holderPid = holderPid ?: chk.holderPid; if (holderEffect.isEmpty()) holderEffect = s.name }
+                        !chk.weHaveControl -> { problems += "${s.name} no control (self, $idNote)"; selfMiss(c, i, s.name, id, idNote) }
+                        c.wanted[i] && chk.enabled != true -> {
+                            problems += "${s.name} not enabled (self, $idNote)"
+                            if (chk.matchedId != null && chk.matchedId != id) problems += "${s.name} dump entry ${chk.matchedId} differs from held id $id"
+                            if (c.lastEnableRc[i] == 0 && c.dumpLogged.add(id) && chk.matchedId != null)
+                                ReassertLog.add("dump", c.session, c.pkg, "${s.name} shows Enabled=n although setEnabled(true) returned 0", Parsers.effectBlock(lastAfText, chk.matchedId).take(4000))
+                            selfMiss(c, i, s.name, id, idNote)
+                        }
+                        else -> c.misses[i] = 0
                     }
                 }
                 if (problems.isEmpty()) {
@@ -491,6 +502,15 @@ object Engine {
             }
             statuses(lastPlayers, af)
         }
+    }
+
+    /** Counts a self-inflicted miss; after two re-asserts that did not help, recreates the effect. Lock held. */
+    private fun selfMiss(c: SessionChain, i: Int, name: String, heldId: Int, idNote: String) {
+        if (++c.misses[i] < 3) return
+        val (old, new) = c.recreateSlot(i)
+        c.push(plan(), force = true)
+        ReassertLog.add("escalated", c.session, c.pkg, "escalated: recreated $name, old id ${old ?: heldId} \u2192 new id ${new ?: "none"}", idNote)
+        Viz.refresh("escalated recreate of $name")
     }
 
     private fun releaseAll(why: String) {
