@@ -47,6 +47,8 @@ import app.spaceeq.core.Profile
 import app.spaceeq.core.ReverbMath
 import app.spaceeq.core.SPACE_PRESETS
 import app.spaceeq.core.VirtMode
+import app.spaceeq.core.Toggle
+import androidx.compose.ui.draw.alpha
 import kotlin.math.exp
 
 object Fmt {
@@ -149,17 +151,24 @@ private fun Tiles(p: Profile, modifier: Modifier, onOpen: (Int) -> Unit) {
     val rp = ReverbMath.toParams(s.controls, s.amount / 100f)
     val virtName = when (s.virtMode) { VirtMode.HEADPHONES -> "Binaural"; VirtMode.SPEAKER -> "Transaural"; VirtMode.OFF -> "Off" }
     val maxG = p.tone.gains.max()
+    val rOn = p.isEffective(Toggle.REVERB); val vOn = p.isEffective(Toggle.VIRTUALIZER); val eOn = p.isEffective(Toggle.EQ)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Tile("Reverb", s.room.label, "${Fmt.sec(rp.decayMs)} · wet ${Fmt.db(rp.reverbMb / 100f)}", Modifier.weight(1f).fillMaxHeight(), { onOpen(1) }) { ReverbArt(s.controls.decay, s.controls.wet * s.amount / 100f) }
-        Tile("Virtualizer", virtName, if (s.virtMode == VirtMode.OFF) "Off" else "Strength ${Fmt.pct(s.virtStrength)}", Modifier.weight(1f).fillMaxHeight(), { onOpen(1) }) { VirtArt(if (s.virtMode == VirtMode.OFF) 0f else s.virtStrength) }
-        Tile("EQ", EqMath.shapeName(p.tone), "${Fmt.db(maxG)} · bass ${Fmt.db(EqMath.bassDb(p.tone.bass))}", Modifier.weight(1f).fillMaxHeight(), { onOpen(2) }) { EqArt(p.tone.gains) }
+        Tile("Reverb", s.room.label, if (rOn) "${Fmt.sec(rp.decayMs)} · wet ${Fmt.db(rp.reverbMb / 100f)}" else "Off", rOn, Modifier.weight(1f).fillMaxHeight(), { onOpen(1) }, { Engine.setToggle(Toggle.REVERB, !p.switches.reverb) }) { ReverbArt(s.controls.decay, s.controls.wet * s.amount / 100f) }
+        Tile("Virtualizer", virtName, if (!vOn) "Off" else if (s.virtMode == VirtMode.OFF) "Off" else "Strength ${Fmt.pct(s.virtStrength)}", vOn, Modifier.weight(1f).fillMaxHeight(), { onOpen(1) }, { Engine.setToggle(Toggle.VIRTUALIZER, !p.switches.virtualizer) }) { VirtArt(if (s.virtMode == VirtMode.OFF) 0f else s.virtStrength) }
+        Tile("EQ", EqMath.shapeName(p.tone), if (eOn) "${Fmt.db(maxG)} · bass ${Fmt.db(EqMath.bassDb(p.tone.bass))}" else "Off", eOn, Modifier.weight(1f).fillMaxHeight(), { onOpen(2) }, { Engine.setToggle(Toggle.EQ, !p.switches.eq) }) { EqArt(p.tone.gains) }
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Tile(label: String, name: String, detail: String, modifier: Modifier, onClick: () -> Unit, art: @Composable (Modifier) -> Unit) {
+private fun Tile(label: String, name: String, detail: String, on: Boolean, modifier: Modifier, onClick: () -> Unit, onLong: () -> Unit, art: @Composable (Modifier) -> Unit) {
     val a = LocalAccent.current
-    Column(modifier.clip(RoundedCornerShape(28.dp)).background(a.surface).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(
+        modifier.clip(RoundedCornerShape(28.dp)).background(a.surface)
+            .combinedClickable(role = Role.Button, onLongClickLabel = if (on) "Turn $label off" else "Turn $label on", onLongClick = onLong, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 16.dp).alpha(if (on) 1f else .42f),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         art(Modifier.fillMaxWidth().height(56.dp))
         Spacer(Modifier.weight(1f))
         Text(label, color = a.muted, fontSize = 13.sp)

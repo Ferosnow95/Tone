@@ -9,7 +9,7 @@ class DiagTest {
         val p = Profile(SpaceConfig(controls = RoomPreset.HALL.controls.copy(decay = .72f), amount = 100, presetId = null), ToneConfig(bass = 50))
         val m = DiagJson.mapped(p)
         val r = m.getJSONObject("reverb")
-        assertEquals(ReverbMath.decayMs(.72f), r.getInt("decayMs"))
+        assertEquals(ReverbMath.effectiveDecayMs(p.space.controls), r.getInt("decayMs"))
         assertEquals(10, m.getJSONArray("eqBands").length())
         val b0 = m.getJSONArray("eqBands").getJSONObject(0)
         assertEquals(32.0, b0.getDouble("hz"), 0.01)

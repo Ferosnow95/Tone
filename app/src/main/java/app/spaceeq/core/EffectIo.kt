@@ -50,6 +50,14 @@ object EffectIo {
         (getParamMethod?.invoke(fx, p, v) as? Int) ?: -998
     } catch (t: Throwable) { -999 }
 
+    fun i32(v: Int): ByteArray = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.nativeOrder()).putInt(v).array()
+    fun i16(v: Int): ByteArray = java.nio.ByteBuffer.allocate(2).order(java.nio.ByteOrder.nativeOrder()).putShort(v.toShort()).array()
+
+    fun readInt(fx: AudioEffect, id: Int, size: Int): Int? = try {
+        val v = ByteArray(size)
+        if (getParam(fx, i32(id), v) < 0) null else java.nio.ByteBuffer.wrap(v).order(java.nio.ByteOrder.nativeOrder()).let { if (size == 2) it.short.toInt() else it.int }
+    } catch (t: Throwable) { null }
+
     fun setParam(fx: AudioEffect, p: ByteArray, v: ByteArray): Int = try {
         (setParamMethod?.invoke(fx, p, v) as? Int) ?: -998
     } catch (t: Throwable) { -999 }

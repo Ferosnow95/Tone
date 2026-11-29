@@ -59,6 +59,7 @@ object Engine {
     val playing = MutableStateFlow(false)
     val currentApp = MutableStateFlow<String?>(null)
     val chainActive = MutableStateFlow(false)
+    val caps = MutableStateFlow(DeviceCaps.DEFAULT)
 
     val profile: StateFlow<Profile> get() = activeProfile
     private val activeProfile = MutableStateFlow(Profile())
@@ -83,11 +84,14 @@ object Engine {
         Diag.verbose.value = prefs.verbose; Viz.forceFast = prefs.verbose
         profiles.value = prefs.loadProfiles()
         route.value = Route.current(app)
+        DeviceCaps.active = prefs.caps?.let { runCatching { DeviceCaps.fromJson(org.json.JSONObject(it)) }.getOrNull() }
+            ?.takeIf { it.probed && it.fingerprint == android.os.Build.FINGERPRINT }
+        caps.value = DeviceCaps.current()
         recomputeActive()
     }
 
     private fun recomputeActive() { activeProfile.value = profiles.value[route.value.cls] ?: Profile() }
-    private fun plan() = EffectPlan.build(activeProfile.value)
+    private fun plan() = EffectPlan.build(activeProfile.value, DeviceCaps.current())
 
     // ------------------------------------------------------------ public control
 
@@ -98,6 +102,27 @@ object Engine {
     }
 
     @Volatile var selfChecking = false
+
+    /** Per-effect and master switches; one log line per toggle. */
+    fun setToggle(t: Toggle, on: Boolean) {
+        val cls = route.value.cls
+        if ((profiles.value[cls] ?: Profile()).isOn(t) == on) return
+        updateProfile { it.with(t, on) }
+        ReassertLog.add("toggle", null, null, "${t.label} ${if (on) "on" else "off"} (${cls.label.lowercase()})")
+    }
+
+    fun endGesture() = Diag.endGesture()
+
+    /** Forgets the cached capability probe; the next chain creation probes again. */
+    fun reprobe() { DeviceCaps.active = null; prefs.caps = null; caps.value = DeviceCaps.DEFAULT; reattach() }
+
+    private fun probeCaps(chain: SessionChain) {
+        if (DeviceCaps.active?.probed == true) return
+        val c = runCatching { DeviceCapsProbe.run(chain) }.getOrNull() ?: return
+        DeviceCaps.active = c; caps.value = c; prefs.caps = c.toJson().toString()
+        chain.forgetAll()
+        ReassertLog.add("probe", chain.session, chain.pkg, "device capabilities probed", c.notes.joinToString("; ").ifEmpty { "all documented ranges accepted" })
+    }
 
     fun setVerbose(on: Boolean) { prefs.verbose = on; Diag.verbose.value = on; Viz.forceFast = on || selfChecking; ReassertLog.add("verbose", null, null, if (on) "verbose logging on" else "verbose logging off") }
 
@@ -307,7 +332,8 @@ object Engine {
             chain.onTrouble = { c, reason -> onTrouble(c, reason) }
             chain.fingerprint = t.fp
             val made = chain.ensure()
-            val notes = chain.push(plan())
+            probeCaps(chain)
+            val notes = chain.push(plan(), force = true)
             chains[s] = chain
             ReassertLog.add("create", s, t.pkg, "new session", (made + notes + chain.failed.map { "${it.name}: ${it.error}" }).joinToString("; "))
         }
@@ -361,7 +387,8 @@ object Engine {
     private suspend fun reassertLoop() {
         while (true) {
             reassertSignal.receive()
-            delay(COALESCE_MS)
+            val onlySettings = pending.values.flatten().all { it == "settings changed" }
+            delay(if (onlySettings) 33 else COALESCE_MS)   // about 30 Hz while dragging, 100 ms otherwise
             val batch = HashMap<Int, Set<String>>()
             for (k in pending.keys.toList()) pending.remove(k)?.let { batch[k] = it }
             if (batch.isEmpty() || !enabled.value || selfChecking) continue
@@ -373,8 +400,10 @@ object Engine {
                     if (reasons.isEmpty()) continue
                     if (now < c.holdOffUntil) { continue }
                     val made = c.ensure()
-                    val notes = c.push(plan())
-                    ReassertLog.add("reassert", c.session, c.pkg, reasons.sorted().joinToString(" + "), (made.map { "recreated $it" } + notes).joinToString("; "))
+                    val force = reasons.any { it != "settings changed" }
+                    val notes = c.push(plan(), force = force)
+                    if (force || made.isNotEmpty() || notes.isNotEmpty())
+                        ReassertLog.add("reassert", c.session, c.pkg, reasons.sorted().joinToString(" + "), (made.map { "recreated $it" } + notes).joinToString("; "))
                 }
             }
         }
@@ -474,11 +503,11 @@ object Engine {
             )
             for ((name, maxPlan) in tests) {
                 Diag.selfCheckStatus.value = "Running: $name, bypass"
-                lock.withLock { chain.ensure(); chain.push(maxPlan, bypass = true) }
+                lock.withLock { chain.ensure(); chain.push(maxPlan, bypass = true, force = true) }
                 delay(500); val t0 = System.currentTimeMillis(); delay(1500)
                 val base = Viz.averageSince(t0)
                 Diag.selfCheckStatus.value = "Running: $name, maximum"
-                lock.withLock { chain.push(maxPlan) }
+                lock.withLock { chain.push(maxPlan, force = true) }
                 delay(500); val t1 = System.currentTimeMillis(); delay(1500)
                 val eff = Viz.averageSince(t1)
                 val note = when {
@@ -496,7 +525,7 @@ object Engine {
         } catch (t: Throwable) {
             Diag.selfCheckStatus.value = "Failed: $t"
         } finally {
-            lock.withLock { chain.ensure(); chain.push(plan()) }
+            lock.withLock { chain.ensure(); chain.push(plan(), force = true) }
             selfChecking = false; Viz.forceFast = Diag.verbose.value
         }
     }

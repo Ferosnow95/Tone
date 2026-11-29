@@ -49,6 +49,18 @@ object Diag {
         if (writes.size >= WRITE_CAP) writes.removeFirst()
         writes.addLast(r)
         if (verbose.value) trace("write   ${r.line()}")
+        val bad = r.rc != "0" && r.rc != "true" && r.param != "enabled" || r.rc.startsWith("exception") || r.rc == "false"
+        if (bad) reject(r)
+    }
+
+    private var lastReject = ""; private var lastRejectAt = 0L
+    /** A refused write is always shown as its own line, whatever the verbose setting. */
+    private fun reject(r: WriteRecord) {
+        val msg = "${r.effect}.${r.param} = ${r.written} -> code ${r.rc}"
+        val now = System.currentTimeMillis()
+        if (msg == lastReject && now - lastRejectAt < 2000) return
+        lastReject = msg; lastRejectAt = now
+        ReassertLog.add("rejected", r.session, r.pkg, msg)
     }
 
     @Synchronized fun trace(line: String) {
@@ -62,19 +74,40 @@ object Diag {
     /** Float/int readback agrees with what was written. */
     fun same(a: Double, b: Double, tol: Double = 0.06) = kotlin.math.abs(a - b) <= tol
 
-    /** Called for every profile change when verbose logging is on: UI value, mapped value, then a before/after level snapshot. */
+    private var gOpen = false
+    private var gStart: Profile = Profile()
+    private var gLast: Profile = Profile()
+    private var gCls = DeviceClass.HEADPHONES
+    private var gId = 0
+    private var gBefore: VizSnap? = null
+    private var gTimer: kotlinx.coroutines.Job? = null
+
+    /** Called for each profile change while verbose logging is on. A gesture is a run of changes ended by release or 400 ms of quiet. */
+    @Synchronized
     fun onChange(old: Profile, new: Profile, cls: DeviceClass) {
-        val id = changeSeq.incrementAndGet(); currentChange = id
-        val diff = ChangeDiff.describe(old, new, cls)
+        if (!gOpen) {
+            gOpen = true; gStart = old; gCls = cls; gId = changeSeq.incrementAndGet(); currentChange = gId
+            gBefore = Viz.snapshotAt(System.currentTimeMillis() - 500)
+        }
+        gLast = new
+        gTimer?.cancel()
+        gTimer = scope.launch { delay(400); endGesture() }
+    }
+
+    /** Slider released (or quiet): one line for the whole gesture and one level snapshot 1.5 s later. */
+    @Synchronized
+    fun endGesture() {
+        if (!gOpen) return
+        gOpen = false; gTimer?.cancel()
+        val id = gId; val before = gBefore
+        val diff = ChangeDiff.describe(gStart, gLast, gCls)
         if (diff.isEmpty()) return
-        val t = System.currentTimeMillis()
-        val before = Viz.snapshotAt(t - 500)
         ReassertLog.add("change", null, null, "#$id ${diff.take(3).joinToString("; ")}${if (diff.size > 3) "; …" else ""}")
         trace("change  #$id\n    " + diff.joinToString("\n    "))
         scope.launch {
-            delay(1000)
+            delay(1500)
             val after = Viz.snapshotAt(System.currentTimeMillis())
-            val msg = "#$id level before(-500ms) ${fmt(before)} -> after(+1s) ${fmt(after)}"
+            val msg = "#$id level before(-500ms) ${fmt(before)} -> after(+1.5s) ${fmt(after)}"
             trace("visual  $msg")
             ReassertLog.add("visual", null, null, msg)
         }

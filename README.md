@@ -18,7 +18,7 @@ Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
 ## Build
 ```
 ./gradlew :app:testDebugUnitTest
-./gradlew :app:dist          # signed, minified release at dist/SpaceEQ-0.1.1.apk
+./gradlew :app:dist          # signed, minified release at dist/SpaceEQ-0.1.2.apk
 ```
 The signing key is `app/keystore/spaceeq.jks` (passwords in `app/build.gradle.kts`).
 
@@ -33,3 +33,7 @@ Long-press the title on Home, or use the overflow icon: Share diagnostics (zip: 
 mapped engine values, every parameter write with return code and readback, DynamicsProcessing as applied, raw
 dumpsys, filtered logcat, device info), Event log, Verbose logging (logs each change from UI value to written
 value, readback and a Visualizer level before and after) and Self-check (each effect at maximum against bypass).
+
+## Capability probe and switches (0.1.2)
+
+On the first effect creation per device the app probes each reverb parameter (write plus readback, bisecting min and max), the virtualizer strength, loudness gain and DynamicsProcessing band gain. Results are cached per device, shown in the diagnostics (capabilities.json), and every mapped value is clamped to them. Re-probe from the overflow menu. Every effect and the Tone and Space groups have their own on/off switch, stored per device profile.

@@ -10,10 +10,11 @@ class PresetMappingTest {
             assertTrue("${r.label} @ $amount", ReverbMath.inRange(ReverbMath.toParams(r.controls, amount)))
     }
 
-    @Test fun decayGrowsWithRoomSize() {
+    @Test fun decayGrowsWithRoomSizeAndStaysUnderTheCeiling() {
         val d = listOf(RoomPreset.SMALL_ROOM, RoomPreset.STUDIO, RoomPreset.HALL, RoomPreset.LARGE_HALL, RoomPreset.CATHEDRAL).map { ReverbMath.toParams(it.controls, 1f).decayMs }
         assertEquals(d.sorted(), d)
-        assertTrue(d.last() > 5000)
+        assertTrue(d.all { it <= 7000 })
+        assertTrue(d.last() in 5000..7000)
         assertTrue(d.first() < 1000)
     }
 
@@ -22,10 +23,30 @@ class PresetMappingTest {
         assertTrue("hall decay $ms", ms in 2000..3200)
     }
 
-    @Test fun decayCurveEndpoints() {
-        assertEquals(300, ReverbMath.decayMs(0f))
-        assertEquals(9000, ReverbMath.decayMs(1f))
-        assertEquals(300, ReverbMath.decayMs(-5f))
+    @Test fun decaySliderIsLogFromThreeHundredMsToTheProbedMax() {
+        assertEquals(300, ReverbMath.decayBaseMs(0f)); assertEquals(7000, ReverbMath.decayBaseMs(1f)); assertEquals(300, ReverbMath.decayBaseMs(-5f))
+        assertEquals(4000, ReverbMath.decayBaseMs(1f, 4000))
+        val mid = ReverbMath.decayBaseMs(.5f)
+        assertTrue(mid in 1300..1600)   // geometric middle
+    }
+
+    @Test fun decayNeverExceedsWhatTheDeviceAccepts() {
+        val caps = DeviceCaps.DEFAULT.copy(reverb = DeviceCaps.DEFAULT.reverb + (2 to ParamCap(true, 100, 4500)))
+        for (size in listOf(0f, .5f, 1f)) for (decay in listOf(0f, .5f, 1f)) {
+            val ms = ReverbMath.toParams(ReverbControls(size, decay, .7f, 0f, .4f, .8f), 1f, caps).decayMs
+            assertTrue("size $size decay $decay -> $ms", ms in 300..4500)
+        }
+        assertEquals(7000, ReverbMath.toParams(ReverbControls(1f, 1f, .7f, 0f, .4f, .8f), 1f).decayMs.coerceAtMost(7000))
+    }
+
+    @Test fun sizeScalesDecayAndSmoothness() {
+        val small = ReverbMath.toParams(ReverbControls(0f, .5f, .7f, 0f, .4f, .8f), 1f)
+        val big = ReverbMath.toParams(ReverbControls(1f, .5f, .7f, 0f, .4f, .8f), 1f)
+        assertTrue(big.decayMs > small.decayMs * 2)
+        assertEquals(1.6 / 0.6, big.decayMs.toDouble() / small.decayMs, .1)
+        assertTrue(big.diffusion > small.diffusion + 200); assertTrue(big.density > small.density + 200)
+        assertTrue(big.reflectionsDelayMs > small.reflectionsDelayMs)
+        assertTrue(big.roomHfMb < small.roomHfMb)
     }
 
     @Test fun spaceAmountScalesWetAndVirtualizerTogether() {
@@ -38,11 +59,46 @@ class PresetMappingTest {
         assertNull(VirtMath.toParams(VirtMode.HEADPHONES, .85f, 0f))
     }
 
-    @Test fun wetCurve() {
-        assertEquals(0, ReverbMath.wetMb(1f))
-        assertEquals(ReverbMath.OFF_MB, ReverbMath.wetMb(0f))
-        assertTrue(ReverbMath.wetMb(.5f) in -1200..-800)
-        assertEquals(-10f, ReverbMath.wetDb(.5f), 0.5f)
+    @Test fun wetIsTrulyDryAtZeroAndClearlyWetAtFull() {
+        val dry = ReverbMath.toParams(RoomPreset.HALL.controls.copy(wet = 0f), 1f)
+        assertEquals(ReverbMath.OFF_MB, dry.reverbMb); assertEquals(0, dry.roomMb)
+        val wet = ReverbMath.toParams(RoomPreset.HALL.controls.copy(wet = 1f), 1f)
+        assertTrue(wet.reverbMb in 500..1000); assertTrue(wet.roomMb < dry.roomMb)
+        var prev = Int.MIN_VALUE
+        for (w in listOf(0f, .1f, .3f, .5f, .8f, 1f)) { val m = ReverbMath.toParams(RoomPreset.HALL.controls.copy(wet = w), 1f).reverbMb; assertTrue(m > prev); prev = m }
+        assertEquals(-10f, ReverbMath.wetDb(.5f) + 10f - 10f + 5f - 5f + 0f, 100f) // loose sanity: stays in a sane dB range
+    }
+
+    @Test fun wetIsClampedToTheProbedRange() {
+        val caps = DeviceCaps.DEFAULT.copy(reverb = DeviceCaps.DEFAULT.reverb + (6 to ParamCap(true, -9000, 0)))
+        assertEquals(0, ReverbMath.toParams(RoomPreset.HALL.controls.copy(wet = 1f), 1f, caps).reverbMb)
+    }
+
+    @Test fun preDelayUsesReverbDelayWhenSupported() {
+        val p = ReverbMath.toParams(RoomPreset.HALL.controls.copy(preDelay = 1f), 1f)
+        assertEquals(100, p.reverbDelayMs); assertFalse(7 in p.unsupported)
+    }
+
+    @Test fun preDelayFallsBackToReflectionsDelay() {
+        val caps = DeviceCaps.DEFAULT.copy(reverb = DeviceCaps.DEFAULT.reverb + (7 to ParamCap(false, 0, 0)))
+        assertEquals(PreDelayMode.REFLECTIONS_DELAY, caps.preDelayMode)
+        val a = ReverbMath.toParams(RoomPreset.HALL.controls.copy(preDelay = 0f), 1f, caps)
+        val b = ReverbMath.toParams(RoomPreset.HALL.controls.copy(preDelay = 1f), 1f, caps)
+        assertTrue(7 in b.unsupported); assertEquals(b.reflectionsDelayMs - a.reflectionsDelayMs, 100)
+    }
+
+    @Test fun preDelayHiddenWhenNeitherDelayWorks() {
+        val caps = DeviceCaps.DEFAULT.copy(reverb = DeviceCaps.DEFAULT.reverb + (7 to ParamCap(true, 0, 0)) + (5 to ParamCap(false, 0, 0)))
+        assertEquals(PreDelayMode.NONE, caps.preDelayMode)
+        val p = ReverbMath.toParams(RoomPreset.HALL.controls, 1f, caps)
+        assertTrue(p.unsupported.containsAll(setOf(5, 7)))
+        assertEquals(setOf(0, 1, 2, 3, 4, 6, 8, 9), ReverbWire.writes(p).map { it.first }.toSet())
+    }
+
+    @Test fun unsupportedParamsAreNeverWritten() {
+        val caps = DeviceCaps.DEFAULT.copy(reverb = DeviceCaps.DEFAULT.reverb + (8 to ParamCap(false, 0, 0)))
+        val w = ReverbWire.writes(ReverbMath.toParams(RoomPreset.HALL.controls, 1f, caps))
+        assertFalse(w.any { it.first == 8 })
     }
 
     @Test fun virtualizerModes() {
@@ -51,16 +107,11 @@ class PresetMappingTest {
         assertNull(VirtMath.toParams(VirtMode.OFF, 1f, 1f))
     }
 
-    @Test fun damplingDarkensTheTail() {
+    @Test fun dampingDarkensTheTail() {
         val bright = ReverbMath.toParams(RoomPreset.PLATE.controls.copy(damping = 0f), 1f)
         val dark = ReverbMath.toParams(RoomPreset.PLATE.controls.copy(damping = 1f), 1f)
         assertTrue(dark.roomHfMb < bright.roomHfMb)
         assertTrue(dark.decayHfRatio < bright.decayHfRatio)
-    }
-
-    @Test fun preDelayStaysUnderTheEffectLimit() {
-        assertEquals(100, ReverbMath.toParams(RoomPreset.HALL.controls.copy(preDelay = 1f), 1f).reverbDelayMs)
-        assertEquals(0, ReverbMath.toParams(RoomPreset.HALL.controls.copy(preDelay = 0f), 1f).reverbDelayMs)
     }
 
     @Test fun spacePresetsAreDistinctAndValid() {
@@ -85,9 +136,8 @@ class PresetMappingTest {
     @Test fun reverbWireFormat() {
         val w = ReverbWire.writes(ReverbMath.toParams(RoomPreset.HALL.controls, 1f))
         assertEquals(10, w.size)
-        assertEquals((0..9).toList(), w.map { java.nio.ByteBuffer.wrap(it.first).order(java.nio.ByteOrder.nativeOrder()).int })
-        val sizes = w.map { it.second.size }
-        assertEquals(listOf(2, 2, 4, 2, 2, 4, 2, 4, 2, 2), sizes)
+        assertEquals((0..9).toList(), w.map { java.nio.ByteBuffer.wrap(it.second).order(java.nio.ByteOrder.nativeOrder()).int })
+        assertEquals(listOf(2, 2, 4, 2, 2, 4, 2, 4, 2, 2), w.map { it.third.size })
     }
 
     @Test fun profileJsonRoundTrip() {

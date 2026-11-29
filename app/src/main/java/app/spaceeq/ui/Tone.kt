@@ -35,6 +35,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.spaceeq.core.Engine
+import app.spaceeq.core.Toggle
+import androidx.compose.ui.draw.alpha
 import app.spaceeq.core.EqMath
 import app.spaceeq.core.EqShape
 import kotlin.math.abs
@@ -45,15 +47,17 @@ fun ToneScreen(chip: String) {
     val a = LocalAccent.current
     val profile by Engine.profile.collectAsState()
     val t = profile.tone
+    val sw = profile.switches
     var sel by remember { mutableIntStateOf(5) }
     fun setTone(f: (app.spaceeq.core.ToneConfig) -> app.spaceeq.core.ToneConfig) = Engine.updateProfile { p -> p.copy(tone = f(p.tone)) }
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 112.dp)) {
         ScreenHeader("Tone", "Drag the points to shape it", chip)
         Panes(left = {
-            Card {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-                    H2("EQ curve")
+            Card { HeaderSwitch("Tone effects", sw.tone, { Engine.setToggle(Toggle.TONE, it) }, "Master switch for EQ, bass, loudness and limiter") }
+            Card(Modifier.alpha(if (sw.eqOn) 1f else .55f)) {
+                HeaderSwitch("EQ curve", sw.eq, { Engine.setToggle(Toggle.EQ, it) }, if (sw.tone) null else "Held off by the Tone switch")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
                     Text("${EqMath.LABELS[sel]} Hz  ${Fmt.db1(t.gains[sel]).replace(" dB", "")} dB", color = a.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Segmented(EqShape.entries.map { it.label }, t.shape.ordinal, { i ->
@@ -73,16 +77,16 @@ fun ToneScreen(chip: String) {
                 })
             }
         }, right = {
-            Card {
+            Card(Modifier.alpha(if (sw.tone) 1f else .55f)) {
                 H2("Bass and loudness")
-                LabeledSlider("Bass boost", t.bass / 100f, Fmt.db1(EqMath.bassDb(t.bass)), { v -> setTone { it.copy(bass = (v * 100).roundToInt()) } })
-                LabeledSlider("Loudness", t.loudness / 100f, Fmt.db1(EqMath.loudnessDb(t.loudness)), { v -> setTone { it.copy(loudness = (v * 100).roundToInt()) } })
+                LabeledSlider("Bass boost", t.bass / 100f, Fmt.db1(EqMath.bassDb(t.bass)), { v -> setTone { it.copy(bass = (v * 100).roundToInt()) } }, switch = sw.bass, onSwitch = { Engine.setToggle(Toggle.BASS, it) })
+                LabeledSlider("Loudness", t.loudness / 100f, Fmt.db1(EqMath.loudnessDb(t.loudness)), { v -> setTone { it.copy(loudness = (v * 100).roundToInt()) } }, switch = sw.loudness, onSwitch = { Engine.setToggle(Toggle.LOUDNESS, it) })
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text("Limiter", color = a.text, fontSize = 16.sp)
                         Text("Stops the V-curve clipping", color = a.muted, fontSize = 13.sp)
                     }
-                    Switch(t.limiter, { v -> setTone { it.copy(limiter = v) } }, colors = SwitchDefaults.colors(checkedTrackColor = a.primary, checkedThumbColor = a.onPrimary, uncheckedTrackColor = a.surfaceHigh, uncheckedThumbColor = a.muted, uncheckedBorderColor = a.outline))
+                    FxSwitch(t.limiter, { Engine.setToggle(Toggle.LIMITER, it) }, "Limiter")
                 }
             }
         })

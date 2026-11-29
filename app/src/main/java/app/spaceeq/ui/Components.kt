@@ -76,14 +76,23 @@ fun AppChip(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun LabeledSlider(label: String, value: Float, valueText: String, onChange: (Float) -> Unit, modifier: Modifier = Modifier, steps: Int = 0, range: ClosedFloatingPointRange<Float> = 0f..1f) {
+fun LabeledSlider(
+    label: String, value: Float, valueText: String, onChange: (Float) -> Unit, modifier: Modifier = Modifier, steps: Int = 0,
+    range: ClosedFloatingPointRange<Float> = 0f..1f, switch: Boolean? = null, onSwitch: (Boolean) -> Unit = {},
+) {
     val a = LocalAccent.current
+    val dim = if (switch == false) .45f else 1f
     Column(modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, color = a.text, fontSize = 14.sp); Text(valueText, color = a.muted, fontSize = 14.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = a.text.copy(alpha = dim), fontSize = 14.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(valueText, color = a.muted.copy(alpha = dim), fontSize = 14.sp)
+                if (switch != null) FxSwitch(switch, onSwitch, label)
+            }
         }
         Slider(
             value = value, onValueChange = onChange, valueRange = range, steps = steps,
+            onValueChangeFinished = { app.spaceeq.core.Engine.endGesture() },
             colors = SliderDefaults.colors(thumbColor = a.primary, activeTrackColor = a.primary, inactiveTrackColor = a.surfaceHigh, activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent),
         )
     }
@@ -137,3 +146,25 @@ object Icons24 {
 }
 
 fun Modifier.a11y(desc: String) = semantics { contentDescription = desc }
+
+/** Compact M3 switch in the accent colours. */
+@Composable
+fun FxSwitch(checked: Boolean, onChecked: (Boolean) -> Unit, name: String, modifier: Modifier = Modifier) {
+    val a = LocalAccent.current
+    androidx.compose.material3.Switch(
+        checked, onChecked, modifier.semantics { contentDescription = "$name on or off" },
+        colors = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = a.primary, checkedThumbColor = a.onPrimary, uncheckedTrackColor = a.surfaceHigh, uncheckedThumbColor = a.muted, uncheckedBorderColor = a.outline),
+    )
+}
+
+@Composable
+fun HeaderSwitch(title: String, checked: Boolean, onChecked: (Boolean) -> Unit, sub: String? = null) {
+    val a = LocalAccent.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Column(Modifier.weight(1f)) {
+            H2(title)
+            if (sub != null) Text(sub, color = a.muted, fontSize = 12.sp)
+        }
+        FxSwitch(checked, onChecked, title)
+    }
+}

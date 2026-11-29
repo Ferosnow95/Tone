@@ -38,6 +38,9 @@ import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.circle
 import androidx.graphics.shapes.star
 import app.spaceeq.core.Engine
+import app.spaceeq.core.PreDelayMode
+import app.spaceeq.core.Toggle
+import androidx.compose.ui.draw.alpha
 import app.spaceeq.core.ReverbControls
 import app.spaceeq.core.ReverbMath
 import app.spaceeq.core.RoomPreset
@@ -66,12 +69,15 @@ fun SpaceScreen(chip: String) {
     val profile by Engine.profile.collectAsState()
     val route by Engine.route.collectAsState()
     val s = profile.space
+    val sw = profile.switches
+    val caps by Engine.caps.collectAsState()
     var more by remember { mutableStateOf(false) }
     fun setControls(f: (ReverbControls) -> ReverbControls) = Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(controls = f(p.space.controls)))) }
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 112.dp)) {
         ScreenHeader("Space", "Room and stage around your music", chip)
         Panes(left = {
+            Card { HeaderSwitch("Space effects", sw.space, { Engine.setToggle(Toggle.SPACE, it) }, "Master switch for reverb and virtualizer") }
             Card {
                 H2("Space amount")
                 LabeledSlider("Amount", s.amount / 100f, "${s.amount}%", { v -> Engine.updateProfile { p -> p.copy(space = p.space.copy(amount = (v * 100).roundToInt())) } })
@@ -79,8 +85,8 @@ fun SpaceScreen(chip: String) {
                     items(SPACE_PRESETS) { p -> PresetChip(p.label, s.presetId == p.id) { Engine.updateProfile { it.copy(space = it.space.withPreset(p)) } } }
                 }
             }
-            Card {
-                H2("Reverb")
+            Card(Modifier.alpha(if (sw.reverbOn) 1f else .55f)) {
+                HeaderSwitch("Reverb", sw.reverb, { Engine.setToggle(Toggle.REVERB, it) }, if (sw.space) null else "Held off by the Space switch")
                 val rooms = RoomPreset.entries
                 for (row in rooms.chunked(3)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -88,21 +94,22 @@ fun SpaceScreen(chip: String) {
                     }
                 }
                 LabeledSlider("Size", s.controls.size, ReverbMath.sizeLabel(s.controls.size), { v -> setControls { it.copy(size = v) } })
-                LabeledSlider("Decay", s.controls.decay, Fmt.sec(ReverbMath.decayMs(s.controls.decay)), { v -> setControls { it.copy(decay = v) } })
+                LabeledSlider("Decay", s.controls.decay, Fmt.sec(ReverbMath.effectiveDecayMs(s.controls, caps)), { v -> setControls { it.copy(decay = v) } })
                 LabeledSlider("Wet", s.controls.wet, Fmt.db(ReverbMath.wetDb(s.controls.wet)), { v -> setControls { it.copy(wet = v) } })
                 Text(if (more) "Less" else "More: pre-delay, damping, density", color = a.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clickable(role = Role.Button) { more = !more }.padding(vertical = 4.dp))
                 AnimatedVisibility(more) {
                     Column {
-                        LabeledSlider("Pre-delay", s.controls.preDelay, "${(s.controls.preDelay * 100).roundToInt()} ms", { v -> setControls { it.copy(preDelay = v) } })
+                        if (caps.preDelayMode == PreDelayMode.NONE) Text("Pre-delay: not supported on this device", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
+                        else LabeledSlider("Pre-delay", s.controls.preDelay, "${(s.controls.preDelay * 100).roundToInt()} ms", { v -> setControls { it.copy(preDelay = v) } })
                         LabeledSlider("Damping", s.controls.damping, Fmt.pct(s.controls.damping), { v -> setControls { it.copy(damping = v) } })
                         LabeledSlider("Density", s.controls.density, Fmt.pct(s.controls.density), { v -> setControls { it.copy(density = v) } })
                     }
                 }
             }
         }, right = {
-            Card {
-                H2("Virtualizer")
+            Card(Modifier.alpha(if (sw.virtOn) 1f else .55f)) {
+                HeaderSwitch("Virtualizer", sw.virtualizer, { Engine.setToggle(Toggle.VIRTUALIZER, it) }, if (sw.space) null else "Held off by the Space switch")
                 Segmented(VirtMode.entries.map { it.label }, s.virtMode.ordinal, { i -> Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(virtMode = VirtMode.entries[i]))) } })
                 LabeledSlider("Strength", s.virtStrength, Fmt.pct(s.virtStrength), { v -> Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(virtStrength = v))) } })
                 Text(

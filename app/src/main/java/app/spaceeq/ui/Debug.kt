@@ -69,6 +69,7 @@ fun DebugMenu(st: DebugState) {
         })
         DropdownMenuItem(text = { Text("Event log") }, onClick = { st.menu = false; st.log = true })
         DropdownMenuItem(text = { Text("Verbose logging: ${if (verbose) "on" else "off"}") }, onClick = { Engine.setVerbose(!verbose) })
+        DropdownMenuItem(text = { Text("Re-probe device capabilities") }, onClick = { st.menu = false; Engine.reprobe() })
         DropdownMenuItem(text = { Text("Self-check") }, onClick = { st.menu = false; st.check = true })
     }
     if (st.log) LogSheet { st.log = false }

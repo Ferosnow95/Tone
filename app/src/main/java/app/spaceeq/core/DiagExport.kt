@@ -53,7 +53,7 @@ object DiagExport {
         val summary = JSONObject().put("total", writes.size).put("mismatches", mism.size).put("mismatchList", JSONArray(mism.takeLast(200).map { it.toJson() }))
         ZipOutputStream(out.outputStream().buffered()).use { z ->
             fun put(name: String, text: String) { z.putNextEntry(ZipEntry(name)); z.write(text.toByteArray()); z.closeEntry() }
-            put("README.txt", "Space EQ diagnostics $stamp\nevents.txt: re-assert/event ring buffer\nsettings.json: UI values and the engine values they map to\neffects.json: per session and effect state\nwrite_log.json/txt: every parameter write with return code and readback (mismatches flagged)\ndp_config.json: DynamicsProcessing as applied\nselfcheck.json: bypass vs maximum sweep\nverbose_trace.txt: per-change traces (when Verbose is on)\ndumpsys_*.txt, logcat.txt, device.json\n")
+            put("README.txt", "Space EQ diagnostics $stamp\nevents.txt: re-assert/event ring buffer\nsettings.json: UI values and the engine values they map to\neffects.json: per session and effect state\nwrite_log.json/txt: every parameter write with return code and readback (mismatches flagged)\ndp_config.json: DynamicsProcessing as applied\ncapabilities.json: probed parameter ranges\nselfcheck.json: switch states and bypass vs maximum sweep\nverbose_trace.txt: per-change traces (when Verbose is on)\ndumpsys_*.txt, logcat.txt, device.json\n")
             put("events.txt", ReassertLog.export())
             put("verbose_trace.txt", Diag.traceLines().joinToString("\n").ifEmpty { "(verbose logging was off)" })
             put("settings.json", DiagJson.settings(Engine.profiles.value, Engine.route.value.cls).toString(2))
@@ -61,7 +61,8 @@ object DiagExport {
             put("write_log.json", JSONObject().put("summary", summary).put("writes", JSONArray(writes.map { it.toJson() })).toString(1))
             put("write_log.txt", writes.joinToString("\n") { it.line() })
             put("dp_config.json", dpConfigs.toString(2))
-            put("selfcheck.json", JSONObject().put("status", Diag.selfCheckStatus.value).put("results", JSONArray(Diag.selfCheck.value.map { it.toJson() })).toString(2))
+            put("capabilities.json", DeviceCaps.current().toJson().toString(2))
+            put("selfcheck.json", JSONObject().put("switches", Engine.profiles.value.entries.associate { it.key.name to JSONObject(ProfileJson.toJson(it.value).getJSONObject("switches").toString()).put("limiter", it.value.tone.limiter) }.let { m -> JSONObject().also { o -> m.forEach { (k, v) -> o.put(k, v) } } }).put("status", Diag.selfCheckStatus.value).put("results", JSONArray(Diag.selfCheck.value.map { it.toJson() })).toString(2))
             put("dumpsys_audio_flinger.txt", flinger)
             put("dumpsys_audio.txt", audio)
             put("logcat.txt", logcat.ifEmpty { "(empty)" })

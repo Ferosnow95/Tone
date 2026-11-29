@@ -14,47 +14,72 @@ data class ReverbControls(
     val preDelay: Float, val damping: Float, val density: Float,
 )
 
-/** Full EnvironmentalReverb settings in the units the effect expects (millibels, ms, permille). */
+/**
+ * Full EnvironmentalReverb settings in the units the effect expects (millibels, ms, permille), already clamped to
+ * what the device accepts. Indices in [unsupported] must never be written.
+ */
 data class ReverbParams(
     val roomMb: Int, val roomHfMb: Int, val decayMs: Int, val decayHfRatio: Int,
     val reflectionsMb: Int, val reflectionsDelayMs: Int, val reverbMb: Int, val reverbDelayMs: Int,
-    val diffusion: Int, val density: Int,
+    val diffusion: Int, val density: Int, val unsupported: Set<Int> = emptySet(),
 )
 
+/** Decay values are for the default decay ceiling of 7000 ms (the NXP reverb limit). */
 enum class RoomPreset(val label: String, val controls: ReverbControls) {
-    STUDIO("Studio", ReverbControls(.25f, .30f, .45f, .10f, .50f, .80f)),
-    SMALL_ROOM("Small room", ReverbControls(.15f, .20f, .40f, .05f, .60f, .70f)),
-    HALL("Hall", ReverbControls(.60f, .63f, .70f, .35f, .40f, .90f)),
-    LARGE_HALL("Large hall", ReverbControls(.80f, .78f, .75f, .55f, .35f, 1.0f)),
-    CATHEDRAL("Cathedral", ReverbControls(1.0f, .92f, .85f, .80f, .25f, 1.0f)),
-    PLATE("Plate", ReverbControls(.45f, .55f, .65f, .0f, .05f, 1.0f)),
+    STUDIO("Studio", ReverbControls(.25f, .40f, .45f, .10f, .50f, .80f)),
+    SMALL_ROOM("Small room", ReverbControls(.15f, .28f, .40f, .05f, .60f, .70f)),
+    HALL("Hall", ReverbControls(.60f, .64f, .70f, .35f, .40f, .90f)),
+    LARGE_HALL("Large hall", ReverbControls(.80f, .72f, .75f, .55f, .35f, 1.0f)),
+    CATHEDRAL("Cathedral", ReverbControls(1.0f, .80f, .85f, .80f, .25f, 1.0f)),
+    PLATE("Plate", ReverbControls(.45f, .59f, .65f, .0f, .05f, 1.0f)),
 }
 
 object ReverbMath {
     const val OFF_MB = -9000
-    fun decayMs(decay: Float): Int = (300.0 * 30.0.pow(decay.coerceIn(0f, 1f).toDouble())).roundToInt()
-    /** Wet slider (after Space amount) to reverb level in millibels: 0 .. -40 dB, silent at 0. */
-    fun wetMb(wet: Float): Int {
-        val w = wet.coerceIn(0f, 1f)
-        return if (w <= 0.01f) OFF_MB else (-4000.0 * (1.0 - w).pow(2)).roundToInt()
-    }
+    const val MIN_DECAY_MS = 300
+
+    /** Decay slider on a log scale from 0.3 s to the device maximum. */
+    fun decayBaseMs(decay: Float, maxMs: Int = 7000): Int =
+        (MIN_DECAY_MS * (maxMs.toDouble() / MIN_DECAY_MS).pow(decay.coerceIn(0f, 1f).toDouble())).roundToInt()
+
+    /** Size scales decay by 0.6 to 1.6 (about 1.0 in the middle). */
+    fun sizeFactor(size: Float): Double = 0.6 * (8.0 / 3.0).pow(size.coerceIn(0f, 1f).toDouble())
+
+    fun effectiveDecayMs(c: ReverbControls, caps: DeviceCaps = DeviceCaps.current()): Int =
+        (decayBaseMs(c.decay, caps.decayMax) * sizeFactor(c.size)).roundToInt().coerceIn(MIN_DECAY_MS, caps.decayMax)
+
+    /** Wet 0..1 to reverb level in millibels: silent at 0, -40 dB .. +10 dB across the range. */
+    fun wetMb(wet: Float): Int = if (wet <= 0.005f) OFF_MB else (-4000 + 5000 * wet.coerceIn(0f, 1f)).roundToInt()
+    /** The dry/master level drops a little as the wet level rises, so 100% is clearly wet. */
+    fun roomMb(wet: Float): Int = -(600 * wet.coerceIn(0f, 1f)).roundToInt()
     fun wetDb(wet: Float): Float = wetMb(wet) / 100f
 
-    fun toParams(c: ReverbControls, amount: Float): ReverbParams {
-        val wet = c.wet * amount.coerceIn(0f, 1f)
+    fun toParams(c: ReverbControls, amount: Float, caps: DeviceCaps = DeviceCaps.current()): ReverbParams {
+        val wet = (c.wet * amount).coerceIn(0f, 1f)
         val size = c.size.coerceIn(0f, 1f)
         val damp = c.damping.coerceIn(0f, 1f)
+        val dens = c.density.coerceIn(0f, 1f)
+        val preMs = (c.preDelay.coerceIn(0f, 1f) * 100).roundToInt()
+        val uns = HashSet<Int>()
+        for (i in 0..9) if (!caps.supported(i)) uns += i
+        val sizeDelay = (5 + 60 * size).roundToInt()
+        val reflDelay: Int
+        val revDelay: Int
+        when (caps.preDelayMode) {
+            PreDelayMode.REVERB_DELAY -> { revDelay = caps.clamp(7, preMs); reflDelay = caps.clamp(5, sizeDelay) }
+            PreDelayMode.REFLECTIONS_DELAY -> { revDelay = 0; uns += 7; reflDelay = caps.clamp(5, sizeDelay + preMs) }
+            PreDelayMode.NONE -> { revDelay = 0; uns += 7; reflDelay = caps.clamp(5, sizeDelay) }
+        }
+        val diffusion = (1000 * (0.25 + 0.75 * size) * (0.4 + 0.6 * dens)).roundToInt()
+        val density = (1000 * (0.30 + 0.70 * size) * (0.4 + 0.6 * dens)).roundToInt()
         return ReverbParams(
-            roomMb = -(1000 - 700 * size).roundToInt(),
-            roomHfMb = -(damp * 4000).roundToInt(),
-            decayMs = decayMs(c.decay),
-            decayHfRatio = (1000 * (1.2f - 0.8f * damp)).roundToInt().coerceIn(100, 2000),
-            reflectionsMb = -(600 + 900 * size).roundToInt(),
-            reflectionsDelayMs = (4 + 66 * size).roundToInt().coerceIn(0, 300),
-            reverbMb = wetMb(wet),
-            reverbDelayMs = (c.preDelay.coerceIn(0f, 1f) * 100).roundToInt().coerceIn(0, 100),
-            diffusion = (c.density.coerceIn(0f, 1f) * 1000).roundToInt(),
-            density = (c.density.coerceIn(0f, 1f) * 1000).roundToInt(),
+            roomMb = caps.clamp(0, roomMb(wet)),
+            roomHfMb = caps.clamp(1, -(damp * 4000 + size * 600).roundToInt()),
+            decayMs = caps.clamp(2, effectiveDecayMs(c, caps)),
+            decayHfRatio = caps.clamp(3, (1000 * (1.2f - 0.8f * damp)).roundToInt()),
+            reflectionsMb = caps.clamp(4, -(600 + 900 * size).roundToInt()),
+            reflectionsDelayMs = reflDelay, reverbMb = caps.clamp(6, wetMb(wet)), reverbDelayMs = revDelay,
+            diffusion = caps.clamp(8, diffusion), density = caps.clamp(9, density), unsupported = uns,
         )
     }
 
@@ -73,9 +98,9 @@ enum class VirtMode(val label: String) { HEADPHONES("Headphones"), SPEAKER("Spea
 data class VirtParams(val binaural: Boolean, val strength: Int)
 
 object VirtMath {
-    fun toParams(mode: VirtMode, strength: Float, amount: Float): VirtParams? {
+    fun toParams(mode: VirtMode, strength: Float, amount: Float, caps: DeviceCaps = DeviceCaps.current()): VirtParams? {
         if (mode == VirtMode.OFF) return null
-        val s = (strength.coerceIn(0f, 1f) * amount.coerceIn(0f, 1f) * 1000).roundToInt()
+        val s = (strength.coerceIn(0f, 1f) * amount.coerceIn(0f, 1f) * 1000).roundToInt().coerceIn(caps.virtMin, caps.virtMax)
         if (s <= 0) return null
         return VirtParams(mode == VirtMode.HEADPHONES, s)
     }
@@ -92,7 +117,7 @@ val SPACE_PRESETS = listOf(
     SpacePreset("intimate", "Intimate", RoomPreset.SMALL_ROOM, RoomPreset.SMALL_ROOM.controls.copy(wet = .5f), VirtMode.HEADPHONES, .4f, 40),
     SpacePreset("studio", "Studio", RoomPreset.STUDIO, RoomPreset.STUDIO.controls, VirtMode.HEADPHONES, .55f, 55),
     SpacePreset("concert", "Concert hall", RoomPreset.HALL, RoomPreset.HALL.controls, VirtMode.HEADPHONES, .85f, 68),
-    SpacePreset("open", "Open air", RoomPreset.LARGE_HALL, ReverbControls(.9f, .35f, .30f, .60f, .70f, .50f), VirtMode.HEADPHONES, 1.0f, 50),
+    SpacePreset("open", "Open air", RoomPreset.LARGE_HALL, ReverbControls(.9f, .32f, .30f, .60f, .70f, .50f), VirtMode.HEADPHONES, 1.0f, 50),
 )
 
 data class SpaceConfig(
@@ -170,8 +195,8 @@ object EqMath {
     fun bandEdges(): FloatArray = FloatArray(10) { i -> if (i == 9) 20000f else sqrt(FREQS[i] * FREQS[i + 1]) }
 
     /** EQ gains with the bass shelf folded in, limited to what the effect accepts. */
-    fun combined(gains: List<Float>, bassDb: Float): FloatArray =
-        FloatArray(10) { i -> (gains[i] + shelfDb(FREQS[i], bassDb)).coerceIn(-15f, 15f) }
+    fun combined(gains: List<Float>, bassDb: Float, lo: Float = -15f, hi: Float = 15f): FloatArray =
+        FloatArray(10) { i -> (gains[i] + shelfDb(FREQS[i], bassDb)).coerceIn(lo, hi) }
 
     fun preampDb(combined: FloatArray, limiter: Boolean): Float =
         if (limiter) 0f else -0.5f * maxOf(0f, combined.max())
@@ -185,24 +210,65 @@ object EqMath {
 
 enum class DeviceClass(val label: String) { HEADPHONES("Headphones"), SPEAKER("Speaker") }
 
-data class Profile(val space: SpaceConfig = SpaceConfig(), val tone: ToneConfig = ToneConfig())
+enum class Toggle(val label: String) {
+    SPACE("Space"), TONE("Tone"), REVERB("Reverb"), VIRTUALIZER("Virtualizer"), EQ("EQ"), BASS("Bass boost"), LOUDNESS("Loudness"), LIMITER("Limiter"),
+}
 
-/** Everything an effect chain needs, computed once from a profile; null means that stage is off. */
+/** Per-effect and master on/off state. Master off disables its children without touching their own switches. */
+data class Switches(
+    val space: Boolean = true, val tone: Boolean = true,
+    val reverb: Boolean = true, val virtualizer: Boolean = true,
+    val eq: Boolean = true, val bass: Boolean = true, val loudness: Boolean = true,
+) {
+    val reverbOn get() = space && reverb
+    val virtOn get() = space && virtualizer
+    val eqOn get() = tone && eq
+    val bassOn get() = tone && bass
+    val loudnessOn get() = tone && loudness
+}
+
+data class Profile(val space: SpaceConfig = SpaceConfig(), val tone: ToneConfig = ToneConfig(), val switches: Switches = Switches()) {
+    fun isOn(t: Toggle): Boolean = when (t) {
+        Toggle.SPACE -> switches.space; Toggle.TONE -> switches.tone; Toggle.REVERB -> switches.reverb; Toggle.VIRTUALIZER -> switches.virtualizer
+        Toggle.EQ -> switches.eq; Toggle.BASS -> switches.bass; Toggle.LOUDNESS -> switches.loudness; Toggle.LIMITER -> tone.limiter
+    }
+    /** What actually runs: the switch and its master. */
+    fun isEffective(t: Toggle): Boolean = when (t) {
+        Toggle.SPACE -> switches.space; Toggle.TONE -> switches.tone; Toggle.REVERB -> switches.reverbOn; Toggle.VIRTUALIZER -> switches.virtOn
+        Toggle.EQ -> switches.eqOn; Toggle.BASS -> switches.bassOn; Toggle.LOUDNESS -> switches.loudnessOn; Toggle.LIMITER -> switches.tone && tone.limiter
+    }
+    fun with(t: Toggle, on: Boolean): Profile = when (t) {
+        Toggle.SPACE -> copy(switches = switches.copy(space = on)); Toggle.TONE -> copy(switches = switches.copy(tone = on))
+        Toggle.REVERB -> copy(switches = switches.copy(reverb = on)); Toggle.VIRTUALIZER -> copy(switches = switches.copy(virtualizer = on))
+        Toggle.EQ -> copy(switches = switches.copy(eq = on)); Toggle.BASS -> copy(switches = switches.copy(bass = on))
+        Toggle.LOUDNESS -> copy(switches = switches.copy(loudness = on)); Toggle.LIMITER -> copy(tone = tone.copy(limiter = on))
+    }
+}
+
+/** Everything an effect chain needs, computed once from a profile; null means that stage is off (and disabled, not flattened). */
 data class EffectPlan(
     val reverb: ReverbParams?, val virt: VirtParams?,
     val eqGains: FloatArray, val eqEdges: FloatArray, val preampDb: Float, val limiter: Boolean,
     val loudnessMb: Int?,
+    /** The DynamicsProcessing effect runs at all (EQ, bass or limiter wanted). */
+    val dpOn: Boolean = true,
+    /** The pre-EQ stage inside it is enabled (EQ or bass wanted). */
+    val eqStageOn: Boolean = true,
 ) {
     companion object {
-        fun build(p: Profile): EffectPlan {
+        fun build(p: Profile, caps: DeviceCaps = DeviceCaps.current()): EffectPlan {
+            val sw = p.switches
             val amount = p.space.amount / 100f
-            val rv = ReverbMath.toParams(p.space.controls, amount).takeIf { amount > 0f && p.space.controls.wet > 0f }
-            val combined = EqMath.combined(p.tone.gains, EqMath.bassDb(p.tone.bass))
-            return EffectPlan(
-                rv, VirtMath.toParams(p.space.virtMode, p.space.virtStrength, amount),
-                combined, EqMath.bandEdges(), EqMath.preampDb(combined, p.tone.limiter), p.tone.limiter,
-                p.tone.loudness.takeIf { it > 0 }?.let { EqMath.loudnessMb(it) },
-            )
+            val rv = ReverbMath.toParams(p.space.controls, amount, caps).takeIf { sw.reverbOn && amount > 0f && p.space.controls.wet > 0f }
+            val virt = VirtMath.toParams(p.space.virtMode, p.space.virtStrength, amount, caps).takeIf { sw.virtOn }
+            val eqPart = if (sw.eqOn) p.tone.gains else List(10) { 0f }
+            val bassDb = if (sw.bassOn) EqMath.bassDb(p.tone.bass) else 0f
+            val lo = maxOf(-15f, caps.dpMinDb); val hi = minOf(15f, caps.dpMaxDb)
+            val combined = EqMath.combined(eqPart, bassDb, lo, hi)
+            val limiter = sw.tone && p.tone.limiter
+            val loud = p.tone.loudness.takeIf { sw.loudnessOn && it > 0 }?.let { EqMath.loudnessMb(it).coerceIn(maxOf(0, caps.loudMinMb), caps.loudMaxMb) }
+            val eqStage = sw.eqOn || (sw.bassOn && p.tone.bass > 0)
+            return EffectPlan(rv, virt, combined, EqMath.bandEdges(), EqMath.preampDb(combined, limiter), limiter, loud, eqStage || limiter, eqStage)
         }
     }
 }
@@ -222,6 +288,7 @@ object ProfileJson {
             .put("virtStrength", s.virtStrength.toDouble()).put("amount", s.amount).put("preset", s.presetId ?: JSONObject.NULL)
             .put("shape", t.shape.name).put("base", t.base.name).put("depth", t.depth).put("gains", JSONArray(t.gains.map { it.toDouble() }))
             .put("bass", t.bass).put("loudness", t.loudness).put("limiter", t.limiter)
+            .put("switches", JSONObject().put("space", p.switches.space).put("tone", p.switches.tone).put("reverb", p.switches.reverb).put("virtualizer", p.switches.virtualizer).put("eq", p.switches.eq).put("bass", p.switches.bass).put("loudness", p.switches.loudness))
     }
 
     inline fun <reified E : Enum<E>> enumOr(name: String?, d: E): E = enumValues<E>().firstOrNull { it.name == name } ?: d
@@ -237,7 +304,10 @@ object ProfileJson {
             enumOr(o.optString("shape"), EqShape.V), enumOr(o.optString("base"), EqShape.V), o.optInt("depth", 60).coerceIn(0, 100),
             g ?: EqMath.shapeGains(EqShape.V, 60), o.optInt("bass", 40).coerceIn(0, 100), o.optInt("loudness", 30).coerceIn(0, 100), o.optBoolean("limiter", true),
         )
-        return Profile(space, tone)
+        val sw = o.optJSONObject("switches")?.let { j ->
+            Switches(j.optBoolean("space", true), j.optBoolean("tone", true), j.optBoolean("reverb", true), j.optBoolean("virtualizer", true), j.optBoolean("eq", true), j.optBoolean("bass", true), j.optBoolean("loudness", true))
+        } ?: Switches()
+        return Profile(space, tone, sw)
     }
 }
 
@@ -245,10 +315,12 @@ object ProfileJson {
 object ReverbWire {
     private fun i32(v: Int) = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.nativeOrder()).putInt(v).array()
     private fun i16(v: Int) = java.nio.ByteBuffer.allocate(2).order(java.nio.ByteOrder.nativeOrder()).putShort(v.toShort()).array()
-    fun writes(p: ReverbParams): List<Pair<ByteArray, ByteArray>> = listOf(
-        i32(0) to i16(p.roomMb), i32(1) to i16(p.roomHfMb), i32(2) to i32(p.decayMs), i32(3) to i16(p.decayHfRatio),
-        i32(4) to i16(p.reflectionsMb), i32(5) to i32(p.reflectionsDelayMs), i32(6) to i16(p.reverbMb), i32(7) to i32(p.reverbDelayMs),
-        i32(8) to i16(p.diffusion), i32(9) to i16(p.density),
-    )
+    /** (parameter index, id blob, value blob) for every supported parameter. */
+    fun writes(p: ReverbParams): List<Triple<Int, ByteArray, ByteArray>> = listOf(
+        0 to i16(p.roomMb), 1 to i16(p.roomHfMb), 2 to i32(p.decayMs), 3 to i16(p.decayHfRatio),
+        4 to i16(p.reflectionsMb), 5 to i32(p.reflectionsDelayMs), 6 to i16(p.reverbMb), 7 to i32(p.reverbDelayMs),
+        8 to i16(p.diffusion), 9 to i16(p.density),
+    ).filter { it.first !in p.unsupported }.map { (i, v) -> Triple(i, i32(i), v) }
+    fun i32Blob(v: Int) = i32(v)
     fun loudnessWrite(mb: Int) = i32(0) to i32(mb)
 }

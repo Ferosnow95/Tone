@@ -18,6 +18,11 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
     @Volatile var contested = false
     val lossTimes = ArrayDeque<Long>()
     var wanted = BooleanArray(4)
+    /** Last successfully written value per parameter; unchanged values are not written again unless forced. */
+    private val last = HashMap<String, String>()
+    fun forgetAll() = last.clear()
+    private fun forget(slot: String) { last.keys.removeAll { it.startsWith("$slot.") } }
+    private fun changed(key: String, v: String, force: Boolean) = force || last[key] != v
 
     /** Called from effect callbacks: (chain, reason). */
     var onTrouble: (SessionChain, String) -> Unit = { _, _ -> }
@@ -45,9 +50,9 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         val made = ArrayList<String>()
         for (s in slots) {
             val f = s.fx
-            if (f != null && dead(f)) { runCatching { f.release() }; s.fx = null }
+            if (f != null && dead(f)) { runCatching { f.release() }; s.fx = null; forget(s.name) }
         }
-        fun mk(s: Slot, make: () -> AudioEffect) { if (s.fx == null) { create(s, make); if (s.fx != null) made += s.name } }
+        fun mk(s: Slot, make: () -> AudioEffect) { if (s.fx == null) { create(s, make); if (s.fx != null) { made += s.name; forget(s.name) } } }
         mk(dp) { EffectIo.createDynamics(session) }
         mk(reverb) { EffectIo.createReverb(session) }
         mk(virt) { EffectIo.createVirtualizer(session) }
@@ -66,27 +71,32 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         if (n < 0) null else java.nio.ByteBuffer.wrap(v).order(nativeOrder).let { if (size == 2) it.short.toInt() else it.int }
     } catch (t: Throwable) { null }
 
-    /** Pushes every parameter and the enabled state of every effect; each write is recorded with a readback. */
-    fun push(plan: EffectPlan, bypass: Boolean = false): List<String> {
+    /**
+     * Pushes parameters and the enabled state. Off effects are disabled, never flattened. Unchanged values are
+     * skipped unless [force] (used for repairs); every write is recorded with a readback.
+     */
+    fun push(plan: EffectPlan, bypass: Boolean = false, force: Boolean = false): List<String> {
         val notes = ArrayList<String>()
-        wanted = if (bypass) BooleanArray(4) else booleanArrayOf(true, plan.reverb != null, plan.virt != null, plan.loudnessMb != null)
-        (dp.fx as? DynamicsProcessing)?.let { fx -> pushDp(fx, plan, notes) }
+        wanted = if (bypass) BooleanArray(4) else booleanArrayOf(plan.dpOn, plan.reverb != null, plan.virt != null, plan.loudnessMb != null)
+        (dp.fx as? DynamicsProcessing)?.let { fx -> if (wanted[0]) pushDp(fx, plan, notes, force) }
         reverb.fx?.let { fx ->
-            plan.reverb?.let { p ->
+            plan.reverb?.takeIf { wanted[1] }?.let { p ->
                 val names = listOf("roomLevel", "roomHF", "decayTime", "decayHFRatio", "reflectionsLevel", "reflectionsDelay", "reverbLevel", "reverbDelay", "diffusion", "density")
                 val values = listOf(p.roomMb, p.roomHfMb, p.decayMs, p.decayHfRatio, p.reflectionsMb, p.reflectionsDelayMs, p.reverbMb, p.reverbDelayMs, p.diffusion, p.density)
                 val sizes = listOf(2, 2, 4, 2, 2, 4, 2, 4, 2, 2)
-                ReverbWire.writes(p).forEachIndexed { i, (k, v) ->
+                for ((i, k, v) in ReverbWire.writes(p)) {
+                    val key = "Reverb.${names[i]}"
+                    if (!changed(key, values[i].toString(), force)) continue
                     val r = EffectIo.setParam(fx, k, v)
                     val rb = readInt(fx, i, sizes[i])
-                    if (r != 0) notes += "reverb ${names[i]}=$r"
+                    if (r != 0) notes += "reverb ${names[i]}=$r" else last[key] = values[i].toString()
                     rec("Reverb", names[i], values[i].toString(), r.toString(), rb?.toString() ?: "n/a", rb != null && rb != values[i])
                 }
             }
         }
         (virt.fx as? Virtualizer)?.let { fx ->
-            plan.virt?.let { p ->
-                runCatching {
+            plan.virt?.takeIf { wanted[2] }?.let { p ->
+                if (changed("Virtualizer.all", "${p.binaural}/${p.strength}", force)) runCatching {
                     @Suppress("DEPRECATION")
                     val ok = fx.forceVirtualizationMode(if (p.binaural) Virtualizer.VIRTUALIZATION_MODE_BINAURAL else Virtualizer.VIRTUALIZATION_MODE_TRANSAURAL)
                     val mode = runCatching { fx.virtualizationMode }.getOrNull()
@@ -96,36 +106,43 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
                     fx.setStrength(p.strength.toShort())
                     val rb = runCatching { fx.roundedStrength.toInt() }.getOrNull()
                     rec("Virtualizer", "strength", p.strength.toString(), "0", rb?.toString() ?: "n/a", rb != null && kotlin.math.abs(rb - p.strength) > 2)
+                    last["Virtualizer.all"] = "${p.binaural}/${p.strength}"
                 }.onFailure { notes += "virtualizer: ${it.message}"; rec("Virtualizer", "set", "-", "exception", it.message ?: "", true) }
             }
         }
         loud.fx?.let { fx ->
-            plan.loudnessMb?.let { mb ->
-                val (k, v) = ReverbWire.loudnessWrite(mb); val r = EffectIo.setParam(fx, k, v)
-                val rb = readInt(fx, 0, 4)
-                if (r != 0) notes += "loudness=$r"
-                rec("Loudness", "targetGainMb", mb.toString(), r.toString(), rb?.toString() ?: "n/a", rb != null && rb != mb)
+            plan.loudnessMb?.takeIf { wanted[3] }?.let { mb ->
+                if (changed("Loudness.gain", mb.toString(), force)) {
+                    val (k, v) = ReverbWire.loudnessWrite(mb); val r = EffectIo.setParam(fx, k, v)
+                    val rb = readInt(fx, 0, 4)
+                    if (r != 0) notes += "loudness=$r" else last["Loudness.gain"] = mb.toString()
+                    rec("Loudness", "targetGainMb", mb.toString(), r.toString(), rb?.toString() ?: "n/a", rb != null && rb != mb)
+                }
             }
         }
         slots.forEachIndexed { i, s ->
             s.fx?.let { fx ->
-                val r = runCatching { fx.setEnabled(wanted[i]) }.getOrDefault(-999)
-                val en = runCatching { fx.enabled }.getOrNull()
-                if (r != AudioEffect.SUCCESS) notes += "${s.name} enable=$r"
-                rec(s.name, "enabled", wanted[i].toString(), r.toString(), "enabled=$en hasControl=${runCatching { fx.hasControl() }.getOrNull()}", en != null && en != wanted[i])
+                if (changed("${s.name}.enabled", wanted[i].toString(), force)) {
+                    val r = runCatching { fx.setEnabled(wanted[i]) }.getOrDefault(-999)
+                    val en = runCatching { fx.enabled }.getOrNull()
+                    if (r != AudioEffect.SUCCESS) notes += "${s.name} enable=$r" else last["${s.name}.enabled"] = wanted[i].toString()
+                    rec(s.name, "enabled", wanted[i].toString(), r.toString(), "enabled=$en hasControl=${runCatching { fx.hasControl() }.getOrNull()}", en != null && en != wanted[i])
+                }
             }
         }
         return notes
     }
 
-    private fun pushDp(fx: DynamicsProcessing, plan: EffectPlan, notes: MutableList<String>) {
+    private fun pushDp(fx: DynamicsProcessing, plan: EffectPlan, notes: MutableList<String>, force: Boolean) {
+        val sig = plan.eqGains.joinToString(",") + "|" + plan.eqEdges.joinToString(",") + "|${plan.preampDb}|${plan.limiter}|${plan.eqStageOn}"
+        if (!changed("Equalizer.dp", sig, force)) return
         runCatching {
             fx.setInputGainAllChannelsTo(plan.preampDb)
             val rb = runCatching { fx.getInputGainByChannelIndex(0) }.getOrNull()
             rec("Equalizer", "inputGainDb", plan.preampDb.toString(), "0", rb?.toString() ?: "n/a", rb != null && !Diag.same(rb.toDouble(), plan.preampDb.toDouble()))
             for (ch in 0 until 2) {
                 val eq = fx.getPreEqByChannelIndex(ch)
-                eq.isEnabled = true
+                eq.isEnabled = plan.eqStageOn
                 for (b in 0 until 10) { val band = eq.getBand(b); band.isEnabled = true; band.cutoffFrequency = plan.eqEdges[b]; band.gain = plan.eqGains[b] }
                 var rc = "0"
                 try { fx.setPreEqByChannelIndex(ch, eq) } catch (t: Throwable) { rc = "exception ${t.message}"; notes += "EQ ch$ch: ${t.message}" }
@@ -146,6 +163,7 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
                     lb?.let { "enabled=${it.isEnabled} inUse=${it.isInUse} atk ${it.attackTime} rel ${it.releaseTime} ratio ${it.ratio} thr ${it.threshold}" } ?: "n/a",
                     lb != null && (lb.isEnabled != plan.limiter || !Diag.same(lb.threshold.toDouble(), Limiter.THRESHOLD.toDouble())))
             }
+            last["Equalizer.dp"] = sig
         }.onFailure { notes += "EQ params: ${it.message}"; rec("Equalizer", "push", "-", "exception", it.message ?: "", true) }
     }
 

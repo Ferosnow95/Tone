@@ -51,6 +51,7 @@ import app.spaceeq.core.Engine
 import app.spaceeq.core.PlayerRow
 import app.spaceeq.core.PlayerState
 import app.spaceeq.core.ReassertLog
+import app.spaceeq.core.Toggle
 import java.io.File
 
 @Composable
@@ -63,10 +64,10 @@ fun PipelineScreen(chip: String) {
     val enabled by Engine.enabled.collectAsState()
     val s = profile.space; val t = profile.tone
     val stages = listOf(
-        "EQ" to enabled, "Bass" to (enabled && t.bass > 0),
-        "Reverb" to (enabled && s.amount > 0 && s.controls.wet > 0f),
-        "Virtual" to (enabled && s.virtMode != app.spaceeq.core.VirtMode.OFF && s.virtStrength * s.amount > 0f),
-        "Limit" to (enabled && t.limiter),
+        "EQ" to (enabled && profile.isEffective(Toggle.EQ)), "Bass" to (enabled && profile.isEffective(Toggle.BASS) && t.bass > 0),
+        "Reverb" to (enabled && profile.isEffective(Toggle.REVERB) && s.amount > 0 && s.controls.wet > 0f),
+        "Virtual" to (enabled && profile.isEffective(Toggle.VIRTUALIZER) && s.virtMode != app.spaceeq.core.VirtMode.OFF && s.virtStrength * s.amount > 0f),
+        "Limit" to (enabled && profile.isEffective(Toggle.LIMITER)),
     )
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 112.dp)) {
         ScreenHeader("Pipeline", "Where Space EQ sits in the audio path", null)
