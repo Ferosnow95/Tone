@@ -55,42 +55,141 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         return made
     }
 
-    /** Pushes every parameter and the enabled state of every effect. Returns notes for failed calls. */
-    fun push(plan: EffectPlan): List<String> {
+    private fun rec(effect: String, param: String, written: String, rc: String, readback: String, mismatch: Boolean) =
+        Diag.record(WriteRecord(System.currentTimeMillis(), Diag.currentChange, session, pkg, effect, param, written, rc, readback, mismatch))
+
+    private val nativeOrder = java.nio.ByteOrder.nativeOrder()
+    private fun readInt(fx: AudioEffect, id: Int, size: Int): Int? = try {
+        val k = java.nio.ByteBuffer.allocate(4).order(nativeOrder).putInt(id).array()
+        val v = ByteArray(size)
+        val n = EffectIo.getParam(fx, k, v)
+        if (n < 0) null else java.nio.ByteBuffer.wrap(v).order(nativeOrder).let { if (size == 2) it.short.toInt() else it.int }
+    } catch (t: Throwable) { null }
+
+    /** Pushes every parameter and the enabled state of every effect; each write is recorded with a readback. */
+    fun push(plan: EffectPlan, bypass: Boolean = false): List<String> {
         val notes = ArrayList<String>()
-        wanted = booleanArrayOf(true, plan.reverb != null, plan.virt != null, plan.loudnessMb != null)
-        (dp.fx as? DynamicsProcessing)?.let { fx ->
-            runCatching {
-                fx.setInputGainAllChannelsTo(plan.preampDb)
-                for (ch in 0 until 2) {
-                    val eq = fx.getPreEqByChannelIndex(ch)
-                    eq.isEnabled = true
-                    for (b in 0 until 10) { val band = eq.getBand(b); band.isEnabled = true; band.cutoffFrequency = plan.eqEdges[b]; band.gain = plan.eqGains[b] }
-                    fx.setPreEqByChannelIndex(ch, eq)
-                    val lim = fx.getLimiterByChannelIndex(ch)
-                    lim.isEnabled = plan.limiter
-                    lim.attackTime = 3f; lim.releaseTime = 80f; lim.ratio = 12f; lim.threshold = -2f; lim.postGain = 0f
-                    fx.setLimiterByChannelIndex(ch, lim)
-                }
-            }.onFailure { notes += "EQ params: ${it.message}" }
-        }
+        wanted = if (bypass) BooleanArray(4) else booleanArrayOf(true, plan.reverb != null, plan.virt != null, plan.loudnessMb != null)
+        (dp.fx as? DynamicsProcessing)?.let { fx -> pushDp(fx, plan, notes) }
         reverb.fx?.let { fx ->
-            plan.reverb?.let { p -> ReverbWire.writes(p).forEach { (k, v) -> val r = EffectIo.setParam(fx, k, v); if (r != 0) notes += "reverb param ${k[0]}=$r" } }
+            plan.reverb?.let { p ->
+                val names = listOf("roomLevel", "roomHF", "decayTime", "decayHFRatio", "reflectionsLevel", "reflectionsDelay", "reverbLevel", "reverbDelay", "diffusion", "density")
+                val values = listOf(p.roomMb, p.roomHfMb, p.decayMs, p.decayHfRatio, p.reflectionsMb, p.reflectionsDelayMs, p.reverbMb, p.reverbDelayMs, p.diffusion, p.density)
+                val sizes = listOf(2, 2, 4, 2, 2, 4, 2, 4, 2, 2)
+                ReverbWire.writes(p).forEachIndexed { i, (k, v) ->
+                    val r = EffectIo.setParam(fx, k, v)
+                    val rb = readInt(fx, i, sizes[i])
+                    if (r != 0) notes += "reverb ${names[i]}=$r"
+                    rec("Reverb", names[i], values[i].toString(), r.toString(), rb?.toString() ?: "n/a", rb != null && rb != values[i])
+                }
+            }
         }
         (virt.fx as? Virtualizer)?.let { fx ->
             plan.virt?.let { p ->
                 runCatching {
                     @Suppress("DEPRECATION")
-                    fx.forceVirtualizationMode(if (p.binaural) Virtualizer.VIRTUALIZATION_MODE_BINAURAL else Virtualizer.VIRTUALIZATION_MODE_TRANSAURAL)
+                    val ok = fx.forceVirtualizationMode(if (p.binaural) Virtualizer.VIRTUALIZATION_MODE_BINAURAL else Virtualizer.VIRTUALIZATION_MODE_TRANSAURAL)
+                    val mode = runCatching { fx.virtualizationMode }.getOrNull()
+                    val want = if (p.binaural) Virtualizer.VIRTUALIZATION_MODE_BINAURAL else Virtualizer.VIRTUALIZATION_MODE_TRANSAURAL
+                    rec("Virtualizer", "forceMode", if (p.binaural) "BINAURAL" else "TRANSAURAL", ok.toString(), "mode=$mode", mode != null && mode != want)
+                    if (!ok) notes += "virtualizer force mode refused"
                     fx.setStrength(p.strength.toShort())
-                }.onFailure { notes += "virtualizer: ${it.message}" }
+                    val rb = runCatching { fx.roundedStrength.toInt() }.getOrNull()
+                    rec("Virtualizer", "strength", p.strength.toString(), "0", rb?.toString() ?: "n/a", rb != null && kotlin.math.abs(rb - p.strength) > 2)
+                }.onFailure { notes += "virtualizer: ${it.message}"; rec("Virtualizer", "set", "-", "exception", it.message ?: "", true) }
             }
         }
-        loud.fx?.let { fx -> plan.loudnessMb?.let { mb -> val (k, v) = ReverbWire.loudnessWrite(mb); val r = EffectIo.setParam(fx, k, v); if (r != 0) notes += "loudness=$r" } }
+        loud.fx?.let { fx ->
+            plan.loudnessMb?.let { mb ->
+                val (k, v) = ReverbWire.loudnessWrite(mb); val r = EffectIo.setParam(fx, k, v)
+                val rb = readInt(fx, 0, 4)
+                if (r != 0) notes += "loudness=$r"
+                rec("Loudness", "targetGainMb", mb.toString(), r.toString(), rb?.toString() ?: "n/a", rb != null && rb != mb)
+            }
+        }
         slots.forEachIndexed { i, s ->
-            s.fx?.let { fx -> val r = runCatching { fx.setEnabled(wanted[i]) }.getOrDefault(-999); if (r != AudioEffect.SUCCESS) notes += "${s.name} enable=$r" }
+            s.fx?.let { fx ->
+                val r = runCatching { fx.setEnabled(wanted[i]) }.getOrDefault(-999)
+                val en = runCatching { fx.enabled }.getOrNull()
+                if (r != AudioEffect.SUCCESS) notes += "${s.name} enable=$r"
+                rec(s.name, "enabled", wanted[i].toString(), r.toString(), "enabled=$en hasControl=${runCatching { fx.hasControl() }.getOrNull()}", en != null && en != wanted[i])
+            }
         }
         return notes
+    }
+
+    private fun pushDp(fx: DynamicsProcessing, plan: EffectPlan, notes: MutableList<String>) {
+        runCatching {
+            fx.setInputGainAllChannelsTo(plan.preampDb)
+            val rb = runCatching { fx.getInputGainByChannelIndex(0) }.getOrNull()
+            rec("Equalizer", "inputGainDb", plan.preampDb.toString(), "0", rb?.toString() ?: "n/a", rb != null && !Diag.same(rb.toDouble(), plan.preampDb.toDouble()))
+            for (ch in 0 until 2) {
+                val eq = fx.getPreEqByChannelIndex(ch)
+                eq.isEnabled = true
+                for (b in 0 until 10) { val band = eq.getBand(b); band.isEnabled = true; band.cutoffFrequency = plan.eqEdges[b]; band.gain = plan.eqGains[b] }
+                var rc = "0"
+                try { fx.setPreEqByChannelIndex(ch, eq) } catch (t: Throwable) { rc = "exception ${t.message}"; notes += "EQ ch$ch: ${t.message}" }
+                val back = runCatching { fx.getPreEqByChannelIndex(ch) }.getOrNull()
+                for (b in 0 until 10) {
+                    val bb = back?.getBand(b)
+                    val bad = bb != null && (!Diag.same(bb.gain.toDouble(), plan.eqGains[b].toDouble()) || !Diag.same(bb.cutoffFrequency.toDouble(), plan.eqEdges[b].toDouble(), 1.0))
+                    rec("Equalizer", "ch$ch.band$b", "${"%.0f".format(plan.eqEdges[b])} Hz edge, ${"%.2f".format(plan.eqGains[b])} dB", rc,
+                        bb?.let { "${"%.0f".format(it.cutoffFrequency)} Hz edge, ${"%.2f".format(it.gain)} dB, enabled=${it.isEnabled}" } ?: "n/a", bad)
+                }
+                val lim = fx.getLimiterByChannelIndex(ch)
+                lim.isEnabled = plan.limiter
+                lim.attackTime = Limiter.ATTACK; lim.releaseTime = Limiter.RELEASE; lim.ratio = Limiter.RATIO; lim.threshold = Limiter.THRESHOLD; lim.postGain = Limiter.POST_GAIN
+                var lrc = "0"
+                try { fx.setLimiterByChannelIndex(ch, lim) } catch (t: Throwable) { lrc = "exception ${t.message}"; notes += "limiter ch$ch: ${t.message}" }
+                val lb = runCatching { fx.getLimiterByChannelIndex(ch) }.getOrNull()
+                rec("Equalizer", "ch$ch.limiter", "enabled=${plan.limiter} atk ${Limiter.ATTACK} rel ${Limiter.RELEASE} ratio ${Limiter.RATIO} thr ${Limiter.THRESHOLD}", lrc,
+                    lb?.let { "enabled=${it.isEnabled} inUse=${it.isInUse} atk ${it.attackTime} rel ${it.releaseTime} ratio ${it.ratio} thr ${it.threshold}" } ?: "n/a",
+                    lb != null && (lb.isEnabled != plan.limiter || !Diag.same(lb.threshold.toDouble(), Limiter.THRESHOLD.toDouble())))
+            }
+        }.onFailure { notes += "EQ params: ${it.message}"; rec("Equalizer", "push", "-", "exception", it.message ?: "", true) }
+    }
+
+    /** State of each effect for the diagnostics export. */
+    fun describe(): org.json.JSONObject {
+        val arr = org.json.JSONArray()
+        for (s in slots) {
+            val o = org.json.JSONObject().put("name", s.name).put("created", s.fx != null).put("createError", s.error ?: org.json.JSONObject.NULL).put("requestedPriority", Int.MAX_VALUE)
+            s.fx?.let { fx ->
+                o.put("id", runCatching { fx.id }.getOrNull() ?: org.json.JSONObject.NULL).put("hasControl", runCatching { fx.hasControl() }.getOrNull() ?: org.json.JSONObject.NULL)
+                    .put("enabled", runCatching { fx.enabled }.getOrNull() ?: org.json.JSONObject.NULL)
+                runCatching { fx.descriptor }.getOrNull()?.let { d -> o.put("descriptor", org.json.JSONObject().put("name", d.name).put("implementor", d.implementor).put("type", d.type.toString()).put("uuid", d.uuid.toString()).put("connectMode", d.connectMode)) }
+            }
+            arr.put(o)
+        }
+        return org.json.JSONObject().put("session", session).put("pkg", pkg).put("closedAt", closedAt).put("contested", contested)
+            .put("fingerprint", fingerprint?.let { org.json.JSONObject().put("thread", it.thread ?: "").put("trackId", it.trackId ?: -1).put("sampleRate", it.sampleRate ?: -1) } ?: "none")
+            .put("effects", arr).put("dynamicsProcessing", (dp.fx as? DynamicsProcessing)?.let { dpConfig(it) } ?: "not created")
+    }
+
+    /** The DynamicsProcessing configuration as the framework reports it. */
+    fun dpConfig(fx: DynamicsProcessing): org.json.JSONObject {
+        val root = org.json.JSONObject()
+        val n = runCatching { fx.channelCount }.getOrDefault(-1)
+        root.put("channelCount", n).put("variant", "FAVOR_FREQUENCY_RESOLUTION").put("requestedPreEqBands", 10).put("requestedMbcInUse", false).put("requestedPostEqInUse", false).put("requestedLimiterInUse", true)
+        val chs = org.json.JSONArray()
+        for (ch in 0 until maxOf(n, 0)) {
+            val c = org.json.JSONObject().put("channel", ch)
+            runCatching { c.put("inputGainDb", fx.getInputGainByChannelIndex(ch)) }
+            runCatching {
+                val e = fx.getPreEqByChannelIndex(ch); val bands = org.json.JSONArray()
+                for (b in 0 until e.bandCount) { val bd = e.getBand(b); bands.put(org.json.JSONObject().put("band", b).put("cutoffHz", bd.cutoffFrequency).put("gainDb", bd.gain).put("enabled", bd.isEnabled)) }
+                c.put("preEq", org.json.JSONObject().put("inUse", e.isInUse).put("enabled", e.isEnabled).put("bandCount", e.bandCount).put("bands", bands))
+            }.onFailure { c.put("preEq", "error: ${it.message}") }
+            runCatching { val m = fx.getMbcByChannelIndex(ch); c.put("mbc", org.json.JSONObject().put("inUse", m.isInUse).put("enabled", m.isEnabled).put("bandCount", m.bandCount)) }.onFailure { c.put("mbc", "not in use") }
+            runCatching { val q = fx.getPostEqByChannelIndex(ch); c.put("postEq", org.json.JSONObject().put("inUse", q.isInUse).put("enabled", q.isEnabled).put("bandCount", q.bandCount)) }.onFailure { c.put("postEq", "not in use") }
+            runCatching {
+                val l = fx.getLimiterByChannelIndex(ch)
+                c.put("limiter", org.json.JSONObject().put("inUse", l.isInUse).put("enabled", l.isEnabled).put("linkGroup", l.linkGroup).put("attackMs", l.attackTime).put("releaseMs", l.releaseTime)
+                    .put("ratio", l.ratio).put("thresholdDb", l.threshold).put("postGainDb", l.postGain))
+            }.onFailure { c.put("limiter", "error: ${it.message}") }
+            chs.put(c)
+        }
+        return root.put("channels", chs)
     }
 
     fun hasControlAll(): Boolean = slots.filter { it.fx != null }.all { s -> runCatching { s.fx!!.hasControl() }.getOrDefault(false) }

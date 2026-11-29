@@ -170,7 +170,7 @@ fun exportLog(ctx: Context) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LogSheet(onClose: () -> Unit) {
+fun LogSheet(onClose: () -> Unit) {
     val a = LocalAccent.current
     val ctx = LocalContext.current
     val entries by ReassertLog.entries.collectAsState()

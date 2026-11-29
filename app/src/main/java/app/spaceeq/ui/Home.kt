@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -115,11 +117,17 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String) {
 }
 
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun HomeHeader(chip: String) {
     val a = LocalAccent.current
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text("Space EQ", color = a.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        AppChip(chip)
+    val st = rememberDebugState()
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("Space EQ", color = a.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.combinedClickable(onLongClick = { st.menu = true }, onClick = {}))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            AppChip(chip)
+            Box { OverflowButton(st); DebugMenu(st) }
+        }
     }
 }
 

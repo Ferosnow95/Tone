@@ -18,7 +18,7 @@ Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
 ## Build
 ```
 ./gradlew :app:testDebugUnitTest
-./gradlew :app:dist          # signed, minified release at dist/SpaceEQ-0.1.apk
+./gradlew :app:dist          # signed, minified release at dist/SpaceEQ-0.1.1.apk
 ```
 The signing key is `app/keystore/spaceeq.jks` (passwords in `app/build.gradle.kts`).
 
@@ -27,3 +27,9 @@ The signing key is `app/keystore/spaceeq.jks` (passwords in `app/build.gradle.kt
 2. Tap "Grant" to self-grant DUMP and microphone (used by the visualizer).
 3. Allow notifications.
 4. Optional: turn on Spotify's "Device broadcast status".
+
+## Diagnostics
+Long-press the title on Home, or use the overflow icon: Share diagnostics (zip: event log, settings with the
+mapped engine values, every parameter write with return code and readback, DynamicsProcessing as applied, raw
+dumpsys, filtered logcat, device info), Event log, Verbose logging (logs each change from UI value to written
+value, readback and a Visualizer level before and after) and Self-check (each effect at maximum against bypass).

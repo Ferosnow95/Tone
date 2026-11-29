@@ -41,6 +41,15 @@ object EffectIo {
         return DynamicsProcessing(Int.MAX_VALUE, session, cfg)
     }
 
+    private val getParamMethod by lazy {
+        runCatching { AudioEffect::class.java.getDeclaredMethod("getParameter", ByteArray::class.java, ByteArray::class.java).also { it.isAccessible = true } }.getOrNull()
+    }
+
+    /** Raw getParameter; returns the byte count, or a negative status. */
+    fun getParam(fx: AudioEffect, p: ByteArray, v: ByteArray): Int = try {
+        (getParamMethod?.invoke(fx, p, v) as? Int) ?: -998
+    } catch (t: Throwable) { -999 }
+
     fun setParam(fx: AudioEffect, p: ByteArray, v: ByteArray): Int = try {
         (setParamMethod?.invoke(fx, p, v) as? Int) ?: -998
     } catch (t: Throwable) { -999 }

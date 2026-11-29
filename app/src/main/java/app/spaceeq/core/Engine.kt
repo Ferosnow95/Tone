@@ -80,6 +80,7 @@ object Engine {
         app = ctx.applicationContext
         prefs = Prefs(app)
         enabled.value = prefs.enabled
+        Diag.verbose.value = prefs.verbose; Viz.forceFast = prefs.verbose
         profiles.value = prefs.loadProfiles()
         route.value = Route.current(app)
         recomputeActive()
@@ -96,9 +97,15 @@ object Engine {
         if (on) { requestPoll(); } else scope.launch { lock.withLock { releaseAll("turned off") } }
     }
 
+    @Volatile var selfChecking = false
+
+    fun setVerbose(on: Boolean) { prefs.verbose = on; Diag.verbose.value = on; Viz.forceFast = on || selfChecking; ReassertLog.add("verbose", null, null, if (on) "verbose logging on" else "verbose logging off") }
+
     fun updateProfile(f: (Profile) -> Profile) {
         val cls = route.value.cls
-        val next = f(profiles.value[cls] ?: Profile())
+        val old = profiles.value[cls] ?: Profile()
+        val next = f(old)
+        if (Diag.verbose.value && next != old) Diag.onChange(old, next, cls)
         profiles.value = profiles.value + (cls to next)
         prefs.saveProfile(cls, next)
         recomputeActive()
@@ -357,7 +364,7 @@ object Engine {
             delay(COALESCE_MS)
             val batch = HashMap<Int, Set<String>>()
             for (k in pending.keys.toList()) pending.remove(k)?.let { batch[k] = it }
-            if (batch.isEmpty() || !enabled.value) continue
+            if (batch.isEmpty() || !enabled.value || selfChecking) continue
             val all = batch[-1] ?: emptySet()
             lock.withLock {
                 val now = System.currentTimeMillis()
@@ -378,7 +385,7 @@ object Engine {
     private suspend fun watchdogLoop() {
         while (true) {
             delay(WATCHDOG_MS)
-            if (!enabled.value || chains.isEmpty()) continue
+            if (!enabled.value || chains.isEmpty() || selfChecking) continue
             runCatching { watchdogOnce() }.onFailure { ReassertLog.add("error", null, null, "watchdog failed", it.toString()) }
         }
     }
@@ -437,4 +444,60 @@ object Engine {
 
     /** Session shown in the Pipeline conflict menu: the package whose app info to open. */
     fun conflictPackage(): String? = conflicts.value.firstOrNull()?.holderPkg?.takeIf { it.contains('.') }
+
+    // ------------------------------------------------------------ diagnostics
+
+    suspend fun diagnosticsChains(): org.json.JSONArray = lock.withLock { org.json.JSONArray(chains.values.map { it.describe() }) }
+
+    /**
+     * Sweeps each effect on the active session: bypass, then the effect at its maximum, measuring the Visualizer
+     * level and brightness for each. Everything is restored afterwards.
+     */
+    suspend fun selfCheck() {
+        if (selfChecking) return
+        Diag.selfCheck.value = emptyList()
+        val chain = lock.withLock { chains.values.firstOrNull { it.closedAt == 0L && it.anyCreated } }
+        if (chain == null) { Diag.selfCheckStatus.value = "No active session. Start playback, wait for Processed, then run again."; return }
+        selfChecking = true; Viz.forceFast = true
+        val results = ArrayList<SelfCheckResult>()
+        try {
+            val zero = FloatArray(10)
+            val edges = EqMath.bandEdges()
+            val binaural = route.value.cls == DeviceClass.HEADPHONES
+            val full = ReverbMath.toParams(RoomPreset.CATHEDRAL.controls.copy(wet = 1f), 1f)
+            val v100 = EqMath.combined(EqMath.shapeGains(EqShape.V, 100), 10f)
+            val tests = listOf(
+                "Reverb" to EffectPlan(full, null, zero, edges, 0f, false, null),
+                "Virtualizer" to EffectPlan(null, VirtParams(binaural, 1000), zero, edges, 0f, false, null),
+                "Equalizer" to EffectPlan(null, null, v100, edges, 0f, false, null),
+                "Loudness" to EffectPlan(null, null, zero, edges, 0f, false, 1000),
+            )
+            for ((name, maxPlan) in tests) {
+                Diag.selfCheckStatus.value = "Running: $name, bypass"
+                lock.withLock { chain.ensure(); chain.push(maxPlan, bypass = true) }
+                delay(500); val t0 = System.currentTimeMillis(); delay(1500)
+                val base = Viz.averageSince(t0)
+                Diag.selfCheckStatus.value = "Running: $name, maximum"
+                lock.withLock { chain.push(maxPlan) }
+                delay(500); val t1 = System.currentTimeMillis(); delay(1500)
+                val eff = Viz.averageSince(t1)
+                val note = when {
+                    base == null || eff == null -> "no signal from the Visualizer (silence, or the Visualizer could not attach)"
+                    name == "Virtualizer" -> "Visualizer is a mono mix, so stereo widening barely shows as a level change"
+                    name == "Equalizer" -> "pre-EQ at V-shape 100% plus 10 dB bass; limiter off for this test"
+                    else -> ""
+                }
+                val r = SelfCheckResult(name, base?.first, eff?.first, base?.second, eff?.second, minOf(base?.third ?: 0, eff?.third ?: 0), note)
+                results += r; Diag.selfCheck.value = results.toList()
+                Diag.trace("selfcheck $name: rms ${r.baselineDb} -> ${r.effectDb} (${r.deltaDb}), centroid ${r.baselineHz} -> ${r.effectHz}; $note")
+                ReassertLog.add("selfcheck", chain.session, chain.pkg, "$name: ${r.deltaDb?.let { "%+.1f dB".format(it) } ?: "no signal"}${r.deltaHz?.let { ", %+.0f Hz".format(it) } ?: ""}")
+            }
+            Diag.selfCheckStatus.value = "Done"
+        } catch (t: Throwable) {
+            Diag.selfCheckStatus.value = "Failed: $t"
+        } finally {
+            lock.withLock { chain.ensure(); chain.push(plan()) }
+            selfChecking = false; Viz.forceFast = Diag.verbose.value
+        }
+    }
 }
