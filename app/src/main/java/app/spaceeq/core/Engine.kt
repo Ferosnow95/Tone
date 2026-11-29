@@ -1,0 +1,440 @@
+package app.spaceeq.core
+
+import android.content.Context
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+
+enum class PlayerState { PROCESSED, WAITING, BLOCKED, OFF }
+
+data class PlayerRow(val pkg: String, val label: String, val session: Int?, val sampleRate: Int?, val state: PlayerState, val blockedBy: String? = null)
+data class Conflict(val holderPkg: String, val holderPid: Int, val effect: String, val session: Int, val targetPkg: String)
+data class OutputInfo(val route: RouteInfo, val mixerRate: Int?, val codec: String?)
+data class SamsungInfo(val dolby: Boolean?, val soundAliveActive: Boolean?, val dolbyProfile: Int?)
+
+private data class Player(val pkg: String, val uid: Int, val session: Int?, val usageOk: Boolean, val fp: Fingerprint?)
+
+/** Discovery, effect chains, re-assert logic and live status for the whole app. */
+object Engine {
+    const val GRACE_MS = 15_000L
+    const val NEW_SESSION_DEBOUNCE_MS = 700L
+    const val COALESCE_MS = 100L
+    private const val WATCHDOG_MS = 3_000L
+
+    private lateinit var app: Context
+    lateinit var prefs: Prefs; private set
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val lock = Mutex()
+    private val main = Handler(Looper.getMainLooper())
+    private val myPid = android.os.Process.myPid()
+    private val myUid = android.os.Process.myUid()
+    private var started = false
+
+    val enabled = MutableStateFlow(true)
+    val profiles = MutableStateFlow<Map<DeviceClass, Profile>>(emptyMap())
+    val route = MutableStateFlow(RouteInfo.UNKNOWN)
+    val players = MutableStateFlow<List<PlayerRow>>(emptyList())
+    val conflicts = MutableStateFlow<List<Conflict>>(emptyList())
+    val output = MutableStateFlow(OutputInfo(RouteInfo.UNKNOWN, null, null))
+    val samsung = MutableStateFlow(SamsungInfo(null, null, null))
+    val playing = MutableStateFlow(false)
+    val currentApp = MutableStateFlow<String?>(null)
+    val chainActive = MutableStateFlow(false)
+
+    val profile: StateFlow<Profile> get() = activeProfile
+    private val activeProfile = MutableStateFlow(Profile())
+
+    private val chains = LinkedHashMap<Int, SessionChain>()
+    private val firstSeen = HashMap<Int, Long>()
+    private val holders = ConcurrentHashMap<Int, Conflict>()
+    private val broadcastSessions = ConcurrentHashMap<Int, String>()
+    @Volatile private var lastAf: AfDump? = null
+    @Volatile private var lastAfAt = 0L
+    @Volatile private var lastCodec: String? = null
+    private var pollCount = 0
+
+    private val pollSignal = Channel<Unit>(Channel.CONFLATED)
+    private val reassertSignal = Channel<Unit>(Channel.CONFLATED)
+    private val pending = ConcurrentHashMap<Int, MutableSet<String>>()   // session (-1 = all) -> reasons
+
+    fun init(ctx: Context) {
+        app = ctx.applicationContext
+        prefs = Prefs(app)
+        enabled.value = prefs.enabled
+        profiles.value = prefs.loadProfiles()
+        route.value = Route.current(app)
+        recomputeActive()
+    }
+
+    private fun recomputeActive() { activeProfile.value = profiles.value[route.value.cls] ?: Profile() }
+    private fun plan() = EffectPlan.build(activeProfile.value)
+
+    // ------------------------------------------------------------ public control
+
+    fun setEnabled(on: Boolean) {
+        if (enabled.value == on) return
+        enabled.value = on; prefs.enabled = on
+        if (on) { requestPoll(); } else scope.launch { lock.withLock { releaseAll("turned off") } }
+    }
+
+    fun updateProfile(f: (Profile) -> Profile) {
+        val cls = route.value.cls
+        val next = f(profiles.value[cls] ?: Profile())
+        profiles.value = profiles.value + (cls to next)
+        prefs.saveProfile(cls, next)
+        recomputeActive()
+        requestReassert(null, "settings changed")
+    }
+
+    /** Releases everything and attaches again to whatever is playing, with no debounce. */
+    fun reattach() {
+        scope.launch {
+            lock.withLock { releaseAll("re-attach"); firstSeen.clear() }
+            requestPoll()
+        }
+    }
+
+    fun onSessionBroadcast(open: Boolean, pkg: String, session: Int) {
+        if (session <= 0) return
+        if (open) broadcastSessions[session] = pkg else broadcastSessions.remove(session)
+        ReassertLog.add(if (open) "OPEN" else "CLOSE", session, pkg, "session broadcast")
+        scope.launch {
+            lock.withLock {
+                chains[session]?.let { c ->
+                    if (open) { c.closedAt = 0; c.pkg = pkg } else if (c.closedAt == 0L) c.closedAt = System.currentTimeMillis()
+                }
+            }
+            if (open) requestReassert(session, "OPEN broadcast")
+            requestPoll()
+        }
+    }
+
+    fun requestPoll() { pollSignal.trySend(Unit) }
+
+    fun requestReassert(session: Int?, reason: String) {
+        pending.getOrPut(session ?: -1) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(reason)
+        reassertSignal.trySend(Unit)
+    }
+
+    // ------------------------------------------------------------ start
+
+    private val am get() = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    private val playbackCb = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+            playing.value = configs.isNotEmpty()
+            // Track changes and thread hops show up here first: look immediately and re-check what we hold.
+            requestPoll()
+            if (chains.isNotEmpty()) requestReassert(null, "playback config changed")
+        }
+    }
+
+    private val deviceCb = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = routeChanged()
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = routeChanged()
+    }
+
+    private fun routeChanged() {
+        val r = Route.current(app)
+        if (r == route.value) return
+        route.value = r; recomputeActive()
+        ReassertLog.add("route", null, null, "output now ${r.kind}: ${r.name}")
+        requestReassert(null, "route change")
+        scope.launch { delay(NEW_SESSION_DEBOUNCE_MS); requestReassert(null, "route settled") }
+        requestPoll()
+    }
+
+    @Synchronized
+    fun start() {
+        if (started) return
+        started = true
+        am.registerAudioPlaybackCallback(playbackCb, main)
+        am.registerAudioDeviceCallback(deviceCb, main)
+        playing.value = am.activePlaybackConfigurations.isNotEmpty()
+        scope.launch { pollLoop() }
+        scope.launch { watchdogLoop() }
+        scope.launch { reassertLoop() }
+        scope.launch { Shell.state.collect { if (it == ShizukuState.READY) requestPoll() } }
+        requestPoll()
+    }
+
+    // ------------------------------------------------------------ polling
+
+    private fun active() = enabled.value && (playing.value || chains.isNotEmpty())
+
+    private suspend fun pollLoop() {
+        while (true) {
+            if (active()) { withTimeoutOrNull(2000) { pollSignal.receive() } } else pollSignal.receive()
+            runCatching { pollOnce() }.onFailure { ReassertLog.add("error", null, null, "poll failed", it.toString()) }
+            delay(60)
+        }
+    }
+
+    private fun pkgForUid(uid: Int): String =
+        runCatching { app.packageManager.getPackagesForUid(uid)?.firstOrNull() }.getOrNull() ?: "uid:$uid"
+
+    private fun label(pkg: String): String = when (pkg) {
+        "com.spotify.music" -> "Spotify"
+        "com.google.android.youtube", "app.morphe.android.youtube" -> "YouTube"
+        else -> runCatching { app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg.substringAfterLast('.'))
+    }
+
+    private data class ApiCfg(val uid: Int, val session: Int?, val usage: Int)
+
+    private fun apiConfigs(): List<ApiCfg> = am.activePlaybackConfigurations.map { c ->
+        val uid = runCatching { c.javaClass.getMethod("getClientUid").invoke(c) as Int }.getOrDefault(-1)
+        val sid = runCatching { c.javaClass.getMethod("getSessionId").invoke(c) as Int }.getOrNull()?.takeIf { it > 0 }
+        ApiCfg(uid, sid, c.audioAttributes.usage)
+    }
+
+    private fun usageOk(u: String) = u in setOf("USAGE_MEDIA", "USAGE_GAME", "USAGE_UNKNOWN", "?")
+
+    private suspend fun fetchDump(): Pair<String, String> = coroutineScope {
+        val a = async { Shell.exec("dumpsys audio") }
+        val b = async { Shell.exec("dumpsys media.audio_flinger") }
+        a.await().out to b.await().out
+    }
+
+    private suspend fun pollOnce() {
+        val api = apiConfigs()
+        playing.value = api.isNotEmpty()
+        var afd: AfDump? = null
+        var cfgs = emptyList<PlaybackCfg>()
+        var afText = ""
+        if (Shell.ready) {
+            val (aud, af) = fetchDump()
+            afText = af
+            afd = Parsers.parseAudioFlinger(af); lastAf = afd; lastAfAt = System.currentTimeMillis()
+            cfgs = Parsers.parsePlayback(aud).filter { it.started }
+        }
+        val found = LinkedHashMap<String, Player>()   // key pkg|session
+        fun add(p: Player) { found.putIfAbsent("${p.pkg}|${p.session}", p) }
+        // active tracks straight from the mixer threads
+        afd?.threads?.forEach { t ->
+            t.tracks.filter { it.active && it.session > 0 && (it.uid ?: 0) >= 10000 && it.uid != myUid }.forEach { tr ->
+                val cfg = cfgs.firstOrNull { it.uid == tr.uid }
+                add(Player(pkgForUid(tr.uid!!), tr.uid, tr.session, cfg == null || usageOk(cfg.usage), FingerprintParse.forSession(afd, tr.session)))
+            }
+        }
+        // playbacks the flinger table did not explain: API session id, or the app's broadcast session
+        val seenUids = found.values.map { it.uid }.toSet()
+        val extra = if (cfgs.isNotEmpty()) cfgs.map { Triple(it.uid, it.session, Parsers.usageName(it.usage)) }
+        else api.map { Triple(it.uid, it.session, Parsers.usageName(it.usage.toString())) }
+        for ((uid, sess, usage) in extra) {
+            if (uid in seenUids || uid == myUid || uid < 10000) continue
+            val pkg = pkgForUid(uid)
+            val s = sess ?: broadcastSessions.entries.firstOrNull { it.value == pkg }?.key
+            add(Player(pkg, uid, s, usageOk(usage), s?.let { sid -> afd?.let { FingerprintParse.forSession(it, sid) } }))
+        }
+        val list = found.values.filter { it.usageOk }
+        if (afd != null && pollCount++ % 5 == 0) refreshSideInfo(afd, afText)
+        lock.withLock { reconcile(list, afd) }
+    }
+
+    private suspend fun refreshSideInfo(afd: AfDump, afText: String) {
+        val sa = SamsungParse.fromFlinger(afText)
+        val saActive = afd.effects.any { e -> e.enabled == true && e.clients.any { it.control && (afd.pkgForPid(it.pid)?.contains("soundalive") == true) } }
+        samsung.value = SamsungInfo(sa.dolby, saActive, sa.dolbyProfile)
+        if (route.value.kind == "Bluetooth") {
+            lastCodec = Parsers.parseBtCodec(Shell.exec("dumpsys bluetooth_manager | grep -i -B2 -A6 codec").out)
+        } else lastCodec = null
+    }
+
+    // ------------------------------------------------------------ reconcile (lock held)
+
+    private var lastPlayers: List<Player> = emptyList()
+
+    private fun reconcile(list: List<Player>, afd: AfDump?) {
+        lastPlayers = list
+        val now = System.currentTimeMillis()
+        val on = enabled.value
+        val targets = list.filter { it.session != null && it.session > 0 }.distinctBy { it.session }.take(6)
+        val targetIds = targets.map { it.session!! }.toSet()
+
+        // existing chains: reopen, hand over to the grace timer, or expire
+        for (c in chains.values.toList()) {
+            val t = targets.firstOrNull { it.session == c.session }
+            if (t != null) {
+                if (c.closedAt != 0L) { c.closedAt = 0; requestReassert(c.session, "session active again") }
+                c.pkg = t.pkg
+                val old = c.fingerprint
+                if (t.fp != null) {
+                    if (old != null && old != t.fp) {
+                        ReassertLog.add("move", c.session, c.pkg, "${old.thread}/${old.trackId}/${old.sampleRate} -> ${t.fp.thread}/${t.fp.trackId}/${t.fp.sampleRate}")
+                        requestReassert(c.session, "thread/track change")
+                    }
+                    c.fingerprint = t.fp
+                }
+            } else {
+                if (c.closedAt == 0L) { c.closedAt = now; ReassertLog.add("grace", c.session, c.pkg, "no active track; keeping effects ${GRACE_MS / 1000}s") }
+                else if (now - c.closedAt > GRACE_MS) { c.release(); chains.remove(c.session); holders.remove(c.session); ReassertLog.add("release", c.session, c.pkg, "grace expired") }
+            }
+        }
+        // brand-new sessions: create after the 700 ms debounce
+        if (on) for (t in targets) {
+            val s = t.session!!
+            if (chains.containsKey(s)) continue
+            val seen = firstSeen.getOrPut(s) { now }
+            val wait = NEW_SESSION_DEBOUNCE_MS - (now - seen)
+            if (wait > 0) { scope.launch { delay(wait + 20); requestPoll() }; continue }
+            val chain = SessionChain(s, t.pkg, myPid)
+            chain.onTrouble = { c, reason -> onTrouble(c, reason) }
+            chain.fingerprint = t.fp
+            val made = chain.ensure()
+            val notes = chain.push(plan())
+            chains[s] = chain
+            ReassertLog.add("create", s, t.pkg, "new session", (made + notes + chain.failed.map { "${it.name}: ${it.error}" }).joinToString("; "))
+        }
+        firstSeen.keys.retainAll(targetIds)
+        chainActive.value = chains.values.any { it.anyCreated }
+        statuses(list, afd)
+    }
+
+    private fun holderOf(af: AfDump, pid: Int): String = Verify.holderName(af, pid) { p ->
+        runCatching { app.packageManager.getPackagesForUid(af.sessionRefs.firstOrNull { it.pid == p }?.uid ?: -1)?.firstOrNull() }.getOrNull()
+    }
+
+    private fun statuses(list: List<Player>, af: AfDump?) {
+        val on = enabled.value
+        val rows = list.map { p ->
+            val c = p.session?.let { chains[it] }
+            val h = p.session?.let { holders[it] }
+            val st = when {
+                !on -> PlayerState.OFF
+                c == null || !c.anyCreated -> PlayerState.WAITING
+                h != null -> PlayerState.BLOCKED
+                else -> PlayerState.PROCESSED
+            }
+            PlayerRow(p.pkg, label(p.pkg), p.session, p.fp?.sampleRate, st, h?.holderPkg)
+        }
+        players.value = rows
+        conflicts.value = holders.values.toList()
+        currentApp.value = (rows.firstOrNull { it.state == PlayerState.PROCESSED } ?: rows.firstOrNull())?.pkg
+        val rate = list.firstOrNull { it.fp != null }?.fp?.sampleRate
+        output.value = OutputInfo(route.value, rate, lastCodec)
+        Viz.target.value = rows.firstOrNull { it.state == PlayerState.PROCESSED }?.session
+    }
+
+    // ------------------------------------------------------------ re-assert
+
+    private fun onTrouble(c: SessionChain, reason: String) {
+        val now = System.currentTimeMillis()
+        synchronized(c.lossTimes) {
+            c.lossTimes.addLast(now)
+            while (c.lossTimes.isNotEmpty() && now - c.lossTimes.first() > 30_000) c.lossTimes.removeFirst()
+            if (c.lossTimes.size >= 4 && now >= c.holdOffUntil) {
+                c.holdOffUntil = now + 10_000; c.contested = true
+                ReassertLog.add("backoff", c.session, c.pkg, "another app keeps taking over; pausing re-asserts for 10 s", reason)
+                return
+            }
+        }
+        requestReassert(c.session, reason)
+    }
+
+    /** Coalesces for ~100 ms and then re-pushes parameters and the enabled state, with no debounce beyond that. */
+    private suspend fun reassertLoop() {
+        while (true) {
+            reassertSignal.receive()
+            delay(COALESCE_MS)
+            val batch = HashMap<Int, Set<String>>()
+            for (k in pending.keys.toList()) pending.remove(k)?.let { batch[k] = it }
+            if (batch.isEmpty() || !enabled.value) continue
+            val all = batch[-1] ?: emptySet()
+            lock.withLock {
+                val now = System.currentTimeMillis()
+                for (c in chains.values) {
+                    val reasons = (all + (batch[c.session] ?: emptySet()))
+                    if (reasons.isEmpty()) continue
+                    if (now < c.holdOffUntil) { continue }
+                    val made = c.ensure()
+                    val notes = c.push(plan())
+                    ReassertLog.add("reassert", c.session, c.pkg, reasons.sorted().joinToString(" + "), (made.map { "recreated $it" } + notes).joinToString("; "))
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ watchdog
+
+    private suspend fun watchdogLoop() {
+        while (true) {
+            delay(WATCHDOG_MS)
+            if (!enabled.value || chains.isEmpty()) continue
+            runCatching { watchdogOnce() }.onFailure { ReassertLog.add("error", null, null, "watchdog failed", it.toString()) }
+        }
+    }
+
+    private suspend fun watchdogOnce() {
+        if (!Shell.ready) return
+        if (System.currentTimeMillis() - lastAfAt > 1500) {
+            val af = Shell.exec("dumpsys media.audio_flinger").out
+            lastAf = Parsers.parseAudioFlinger(af); lastAfAt = System.currentTimeMillis()
+        }
+        val af = lastAf ?: return
+        lock.withLock {
+            val now = System.currentTimeMillis()
+            for (c in chains.values) {
+                if (c.closedAt != 0L) continue
+                val problems = ArrayList<String>()
+                var holderPid: Int? = null
+                var holderEffect = ""
+                c.slots.forEachIndexed { i, s ->
+                    val fx = s.fx
+                    if (fx == null) { if (s.error == null) problems += "${s.name} missing"; return@forEachIndexed }
+                    val id = runCatching { fx.id }.getOrNull() ?: run { problems += "${s.name} dead"; return@forEachIndexed }
+                    val chk = Verify.check(af, id, myPid)
+                    when {
+                        !chk.present -> problems += "${s.name} not in dump"
+                        !chk.weHaveControl -> { problems += "${s.name} no control"; holderPid = holderPid ?: chk.holderPid; if (holderEffect.isEmpty()) holderEffect = s.name }
+                        c.wanted[i] && chk.enabled != true -> problems += "${s.name} not enabled"
+                    }
+                }
+                if (problems.isEmpty()) {
+                    holders.remove(c.session)
+                    if (c.contested && now > c.holdOffUntil) c.contested = false
+                    continue
+                }
+                val hp = holderPid
+                if (hp != null) holders[c.session] = Conflict(holderOf(af, hp), hp, holderEffect, c.session, c.pkg)
+                else if (problems.none { it.contains("no control") }) holders.remove(c.session)
+                ReassertLog.add("watchdog", c.session, c.pkg, problems.joinToString(", "))
+                if (now >= c.holdOffUntil) {
+                    // a problem is a trouble event: it counts toward the back-off, then re-asserts
+                    onTrouble(c, "watchdog: ${problems.first()}")
+                }
+            }
+            statuses(lastPlayers, af)
+        }
+    }
+
+    private fun releaseAll(why: String) {
+        if (chains.isNotEmpty()) ReassertLog.add("release", null, null, "all effects ($why)")
+        chains.values.forEach { it.release() }
+        chains.clear(); holders.clear(); firstSeen.clear()
+        chainActive.value = false
+        players.value = players.value.map { it.copy(state = if (enabled.value) PlayerState.WAITING else PlayerState.OFF, blockedBy = null) }
+        conflicts.value = emptyList()
+    }
+
+    /** Session shown in the Pipeline conflict menu: the package whose app info to open. */
+    fun conflictPackage(): String? = conflicts.value.firstOrNull()?.holderPkg?.takeIf { it.contains('.') }
+}
