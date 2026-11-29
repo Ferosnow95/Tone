@@ -18,8 +18,10 @@ data class DeviceCaps(
     val notes: List<String> = emptyList(),
 ) {
     private fun cap(i: Int) = reverb[i] ?: DOC.getValue(i)
-    fun supported(i: Int) = cap(i).supported
+    fun supported(i: Int) = usable(i)
     private fun usable(i: Int) = cap(i).let { it.supported && it.max > it.min }
+    fun min(i: Int) = cap(i).min
+    fun max(i: Int) = cap(i).max
     val decayMax get() = cap(2).max.coerceAtLeast(ReverbMath.MIN_DECAY_MS + 1)
     val preDelayMode get() = when {
         usable(7) && cap(7).max >= 20 -> PreDelayMode.REVERB_DELAY
@@ -34,7 +36,7 @@ data class DeviceCaps(
         return JSONObject().put("fingerprint", fingerprint).put("probed", probed).put("reverbParams", arr).put("preDelayMode", preDelayMode.name)
             .put("virtualizerStrength", JSONObject().put("min", virtMin).put("max", virtMax))
             .put("loudnessGainMb", JSONObject().put("min", loudMinMb).put("max", loudMaxMb))
-            .put("dynamicsProcessingBandGainDb", JSONObject().put("min", dpMinDb).put("max", dpMaxDb)).put("notes", JSONArray(notes))
+            .put("dynamicsProcessingBandGainDb", JSONObject().put("min", dpMinDb).put("max", dpMaxDb)).put("notes", JSONArray(notes)).put("refusedVirtualizerModes", JSONArray(VirtSupport.refusedSet.value.toList()))
     }
 
     companion object {
@@ -46,7 +48,14 @@ data class DeviceCaps(
         )
         private val DOC = DEFS.associate { it.idx to ParamCap(true, it.docMin, if (it.idx == 2) 7000 else it.docMax) }
         /** Documented ranges, with the known NXP decay ceiling; used until the device has been probed. */
-        val DEFAULT = DeviceCaps("default", false, DOC, 0, 1000, -3000, 3000, -15f, 15f)
+        /**
+         * Built-in values measured on the target phone (NXP reverb): room -6000..0, roomHF -4000..0, decay 100..7000,
+         * no reflections level, reflections delay 0..1 (unusable), reverb level -6000..0, reverb delay 0..65 ms.
+         */
+        val DEFAULT = DeviceCaps("builtin", false, DOC + mapOf(
+            0 to ParamCap(true, -6000, 0), 1 to ParamCap(true, -4000, 0), 2 to ParamCap(true, 100, 7000),
+            4 to ParamCap(false, 0, 0), 5 to ParamCap(false, 0, 1), 6 to ParamCap(true, -6000, 0), 7 to ParamCap(true, 0, 65),
+        ), 0, 1000, -3000, 3000, -60f, 30f)
         @Volatile var active: DeviceCaps? = null
         fun current(): DeviceCaps = active ?: DEFAULT
 
@@ -99,7 +108,8 @@ object DeviceCapsProbe {
             if (seed == null) { rev[d.idx] = ParamCap(false, 0, 0); notes += "reverb ${d.name}: no value accepted" }
             else {
                 val r = CapSearch.range(seed, d.docMin, d.docMax, accepts)
-                rev[d.idx] = ParamCap(true, r.first, r.last)
+                rev[d.idx] = if (r.last - r.first < 2) ParamCap(false, r.first, r.last) else ParamCap(true, r.first, r.last)
+                if (r.last - r.first < 2) notes += "reverb ${d.name}: only ${r.first}..${r.last} accepted, treated as unsupported"
                 if (r.first != d.docMin || r.last != d.docMax) notes += "reverb ${d.name}: accepts ${r.first}..${r.last} (documented ${d.docMin}..${d.docMax})"
             }
         }
@@ -115,7 +125,7 @@ object DeviceCapsProbe {
             CapSearch.seed(listOf(0, 600, -600), acc)?.let { s -> CapSearch.range(s, -3000, 3000, acc).let { lMin = it.first; lMax = it.last }; acc(0) }
             notes += "loudness gain accepts $lMin..$lMax mB"
         }
-        var gMin = -15f; var gMax = 15f
+        var gMin = -60f; var gMax = 30f
         (chain.dp.fx as? DynamicsProcessing)?.let { fx ->
             val acc = { v: Int ->
                 try {
@@ -128,4 +138,20 @@ object DeviceCapsProbe {
         }
         return DeviceCaps(android.os.Build.FINGERPRINT, true, rev, vMin, vMax, lMin, lMax, gMin, gMax, notes)
     }
+}
+
+/** Virtualizer modes the device refused on a given output; cached so a refusal is never retried in a loop. */
+object VirtSupport {
+    val refusedSet = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+    @Volatile var persist: (String) -> Unit = {}
+    fun key(mode: String, route: String) = "$mode@$route"
+    fun refused(mode: String, route: String) = key(mode, route) in refusedSet.value
+    /** Returns true when this is a new refusal. */
+    fun refuse(mode: String, route: String): Boolean {
+        val k = key(mode, route)
+        if (k in refusedSet.value) return false
+        refusedSet.value = refusedSet.value + k; persist(refusedSet.value.joinToString(",")); return true
+    }
+    fun load(s: String?) { refusedSet.value = s?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet() }
+    fun clear() { refusedSet.value = emptySet(); persist("") }
 }

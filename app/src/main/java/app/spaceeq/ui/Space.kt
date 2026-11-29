@@ -71,6 +71,8 @@ fun SpaceScreen(chip: String) {
     val s = profile.space
     val sw = profile.switches
     val caps by Engine.caps.collectAsState()
+    val refused by app.spaceeq.core.VirtSupport.refusedSet.collectAsState()
+    val speakerRefused = app.spaceeq.core.VirtSupport.key("TRANSAURAL", route.kind) in refused
     var more by remember { mutableStateOf(false) }
     fun setControls(f: (ReverbControls) -> ReverbControls) = Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(controls = f(p.space.controls)))) }
 
@@ -101,7 +103,7 @@ fun SpaceScreen(chip: String) {
                 AnimatedVisibility(more) {
                     Column {
                         if (caps.preDelayMode == PreDelayMode.NONE) Text("Pre-delay: not supported on this device", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
-                        else LabeledSlider("Pre-delay", s.controls.preDelay, "${(s.controls.preDelay * 100).roundToInt()} ms", { v -> setControls { it.copy(preDelay = v) } })
+                        else LabeledSlider("Pre-delay", s.controls.preDelay, "${(s.controls.preDelay * ReverbMath.preDelayMaxMs(caps)).roundToInt()} ms", { v -> setControls { it.copy(preDelay = v) } })
                         LabeledSlider("Damping", s.controls.damping, Fmt.pct(s.controls.damping), { v -> setControls { it.copy(damping = v) } })
                         LabeledSlider("Density", s.controls.density, Fmt.pct(s.controls.density), { v -> setControls { it.copy(density = v) } })
                     }
@@ -114,8 +116,9 @@ fun SpaceScreen(chip: String) {
                 LabeledSlider("Strength", s.virtStrength, Fmt.pct(s.virtStrength), { v -> Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(virtStrength = v))) } })
                 Text(
                     when (s.virtMode) {
+                        VirtMode.AUTO -> if (route.cls == app.spaceeq.core.DeviceClass.HEADPHONES) "Auto: binaural stage on ${route.name}" else if (speakerRefused) "Auto: transaural is not available on this output, using the device's own mode" else "Auto: transaural widening on ${route.name}"
                         VirtMode.HEADPHONES -> "Binaural stage on ${route.name}"
-                        VirtMode.SPEAKER -> "Transaural widening on ${route.name}"
+                        VirtMode.SPEAKER -> if (speakerRefused) "Speaker mode is unavailable on ${route.name} (the device refused it); using automatic mode" else "Transaural widening on ${route.name}"
                         VirtMode.OFF -> "Virtualizer is off for ${route.cls.label.lowercase()}"
                     }, color = a.muted, fontSize = 13.sp,
                 )

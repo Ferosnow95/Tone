@@ -13,8 +13,8 @@ android {
         applicationId = "app.spaceeq"
         minSdk = 29
         targetSdk = 37
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
     }
 
     buildFeatures {
@@ -73,5 +73,5 @@ tasks.register<Copy>("dist") {
     dependsOn("assembleRelease")
     from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
     into(rootProject.layout.projectDirectory.dir("dist"))
-    rename { "SpaceEQ-0.1.2.apk" }
+    rename { "SpaceEQ-0.1.3.apk" }
 }

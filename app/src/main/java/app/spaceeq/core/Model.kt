@@ -48,18 +48,27 @@ object ReverbMath {
     fun effectiveDecayMs(c: ReverbControls, caps: DeviceCaps = DeviceCaps.current()): Int =
         (decayBaseMs(c.decay, caps.decayMax) * sizeFactor(c.size)).roundToInt().coerceIn(MIN_DECAY_MS, caps.decayMax)
 
-    /** Wet 0..1 to reverb level in millibels: silent at 0, -40 dB .. +10 dB across the range. */
-    fun wetMb(wet: Float): Int = if (wet <= 0.005f) OFF_MB else (-4000 + 5000 * wet.coerceIn(0f, 1f)).roundToInt()
-    /** The dry/master level drops a little as the wet level rises, so 100% is clearly wet. */
-    fun roomMb(wet: Float): Int = -(600 * wet.coerceIn(0f, 1f)).roundToInt()
+    /** Wet 0..1 to reverb level in millibels: the whole accepted range up to 0 (no boost), floor at 0. */
+    fun wetMb(wet: Float, caps: DeviceCaps = DeviceCaps.current()): Int {
+        if (wet <= 0.005f) return OFF_MB
+        val lo = maxOf(-6000, caps.min(6)); val hi = minOf(0, caps.max(6)).coerceAtLeast(lo)
+        return (lo + (hi - lo) * wet.coerceIn(0f, 1f)).roundToInt()
+    }
+    /** A small trim on the room level as the wet level rises, so the total stays balanced. */
+    fun roomMb(wet: Float): Int = -(400 * wet.coerceIn(0f, 1f)).roundToInt()
     fun wetDb(wet: Float): Float = wetMb(wet) / 100f
+
+    /** Longest pre-delay the device takes through the delay it supports; 0 when none. */
+    fun preDelayMaxMs(caps: DeviceCaps = DeviceCaps.current()): Int = when (caps.preDelayMode) {
+        PreDelayMode.REVERB_DELAY -> caps.max(7); PreDelayMode.REFLECTIONS_DELAY -> caps.max(5); PreDelayMode.NONE -> 0
+    }.coerceAtMost(100)
 
     fun toParams(c: ReverbControls, amount: Float, caps: DeviceCaps = DeviceCaps.current()): ReverbParams {
         val wet = (c.wet * amount).coerceIn(0f, 1f)
         val size = c.size.coerceIn(0f, 1f)
         val damp = c.damping.coerceIn(0f, 1f)
         val dens = c.density.coerceIn(0f, 1f)
-        val preMs = (c.preDelay.coerceIn(0f, 1f) * 100).roundToInt()
+        val preMs = (c.preDelay.coerceIn(0f, 1f) * preDelayMaxMs(caps)).roundToInt()
         val uns = HashSet<Int>()
         for (i in 0..9) if (!caps.supported(i)) uns += i
         val sizeDelay = (5 + 60 * size).roundToInt()
@@ -74,11 +83,11 @@ object ReverbMath {
         val density = (1000 * (0.30 + 0.70 * size) * (0.4 + 0.6 * dens)).roundToInt()
         return ReverbParams(
             roomMb = caps.clamp(0, roomMb(wet)),
-            roomHfMb = caps.clamp(1, -(damp * 4000 + size * 600).roundToInt()),
+            roomHfMb = caps.clamp(1, -(damp * 3000 + size * 1500).roundToInt()),
             decayMs = caps.clamp(2, effectiveDecayMs(c, caps)),
-            decayHfRatio = caps.clamp(3, (1000 * (1.2f - 0.8f * damp)).roundToInt()),
+            decayHfRatio = caps.clamp(3, (1000 * (1.3f - 0.8f * damp - 0.25f * size)).roundToInt()),
             reflectionsMb = caps.clamp(4, -(600 + 900 * size).roundToInt()),
-            reflectionsDelayMs = reflDelay, reverbMb = caps.clamp(6, wetMb(wet)), reverbDelayMs = revDelay,
+            reflectionsDelayMs = reflDelay, reverbMb = caps.clamp(6, wetMb(wet, caps)), reverbDelayMs = revDelay,
             diffusion = caps.clamp(8, diffusion), density = caps.clamp(9, density), unsupported = uns,
         )
     }
@@ -93,16 +102,21 @@ object ReverbMath {
 
 // ---------------------------------------------------------------- virtualizer
 
-enum class VirtMode(val label: String) { HEADPHONES("Headphones"), SPEAKER("Speaker"), OFF("Off") }
+/** AUTO follows the output: headphones, Bluetooth and wired are binaural, the speaker is transaural when the device allows it. */
+enum class VirtMode(val label: String) { AUTO("Auto"), HEADPHONES("Headphones"), SPEAKER("Speaker"), OFF("Off") }
 
-data class VirtParams(val binaural: Boolean, val strength: Int)
+/** [auto] asks the effect to choose its own mode (used when the wanted mode is known to be refused on [routeKey]). */
+data class VirtParams(val binaural: Boolean, val strength: Int, val auto: Boolean = false, val routeKey: String = "")
 
 object VirtMath {
-    fun toParams(mode: VirtMode, strength: Float, amount: Float, caps: DeviceCaps = DeviceCaps.current()): VirtParams? {
+    fun toParams(mode: VirtMode, strength: Float, amount: Float, caps: DeviceCaps = DeviceCaps.current(),
+                 cls: DeviceClass = DeviceClass.HEADPHONES, routeKey: String = ""): VirtParams? {
         if (mode == VirtMode.OFF) return null
         val s = (strength.coerceIn(0f, 1f) * amount.coerceIn(0f, 1f) * 1000).roundToInt().coerceIn(caps.virtMin, caps.virtMax)
         if (s <= 0) return null
-        return VirtParams(mode == VirtMode.HEADPHONES, s)
+        val binaural = when (mode) { VirtMode.AUTO -> cls == DeviceClass.HEADPHONES; VirtMode.HEADPHONES -> true; else -> false }
+        val refused = VirtSupport.refused(if (binaural) "BINAURAL" else "TRANSAURAL", routeKey)
+        return VirtParams(binaural, s, refused, routeKey)
     }
 }
 
@@ -114,22 +128,22 @@ data class SpacePreset(
 )
 
 val SPACE_PRESETS = listOf(
-    SpacePreset("intimate", "Intimate", RoomPreset.SMALL_ROOM, RoomPreset.SMALL_ROOM.controls.copy(wet = .5f), VirtMode.HEADPHONES, .4f, 40),
-    SpacePreset("studio", "Studio", RoomPreset.STUDIO, RoomPreset.STUDIO.controls, VirtMode.HEADPHONES, .55f, 55),
-    SpacePreset("concert", "Concert hall", RoomPreset.HALL, RoomPreset.HALL.controls, VirtMode.HEADPHONES, .85f, 68),
-    SpacePreset("open", "Open air", RoomPreset.LARGE_HALL, ReverbControls(.9f, .32f, .30f, .60f, .70f, .50f), VirtMode.HEADPHONES, 1.0f, 50),
+    SpacePreset("intimate", "Intimate", RoomPreset.SMALL_ROOM, RoomPreset.SMALL_ROOM.controls.copy(wet = .5f), VirtMode.AUTO, .4f, 40),
+    SpacePreset("studio", "Studio", RoomPreset.STUDIO, RoomPreset.STUDIO.controls, VirtMode.AUTO, .55f, 55),
+    SpacePreset("concert", "Concert hall", RoomPreset.HALL, RoomPreset.HALL.controls, VirtMode.AUTO, .85f, 68),
+    SpacePreset("open", "Open air", RoomPreset.LARGE_HALL, ReverbControls(.9f, .32f, .30f, .60f, .70f, .50f), VirtMode.AUTO, 1.0f, 50),
 )
 
 data class SpaceConfig(
     val room: RoomPreset = RoomPreset.HALL,
     val controls: ReverbControls = RoomPreset.HALL.controls,
-    val virtMode: VirtMode = VirtMode.HEADPHONES,
+    val virtMode: VirtMode = VirtMode.AUTO,
     val virtStrength: Float = .85f,
     val amount: Int = 68,
     val presetId: String? = "concert",
 ) {
     val presetLabel get() = SPACE_PRESETS.firstOrNull { it.id == presetId }?.label ?: "Custom"
-    fun withPreset(p: SpacePreset) = SpaceConfig(p.room, p.controls, p.virtMode, p.virtStrength, p.amount, p.id)
+    fun withPreset(p: SpacePreset) = SpaceConfig(p.room, p.controls, virtMode, p.virtStrength, p.amount, p.id)
     fun custom(c: SpaceConfig = this) = c.copy(presetId = null)
 }
 
@@ -256,11 +270,11 @@ data class EffectPlan(
     val eqStageOn: Boolean = true,
 ) {
     companion object {
-        fun build(p: Profile, caps: DeviceCaps = DeviceCaps.current()): EffectPlan {
+        fun build(p: Profile, caps: DeviceCaps = DeviceCaps.current(), cls: DeviceClass = DeviceClass.HEADPHONES, routeKey: String = ""): EffectPlan {
             val sw = p.switches
             val amount = p.space.amount / 100f
             val rv = ReverbMath.toParams(p.space.controls, amount, caps).takeIf { sw.reverbOn && amount > 0f && p.space.controls.wet > 0f }
-            val virt = VirtMath.toParams(p.space.virtMode, p.space.virtStrength, amount, caps).takeIf { sw.virtOn }
+            val virt = VirtMath.toParams(p.space.virtMode, p.space.virtStrength, amount, caps, cls, routeKey).takeIf { sw.virtOn }
             val eqPart = if (sw.eqOn) p.tone.gains else List(10) { 0f }
             val bassDb = if (sw.bassOn) EqMath.bassDb(p.tone.bass) else 0f
             val lo = maxOf(-15f, caps.dpMinDb); val hi = minOf(15f, caps.dpMaxDb)
@@ -284,7 +298,7 @@ object ProfileJson {
     fun toJson(p: Profile): JSONObject {
         val s = p.space; val t = p.tone
         return JSONObject()
-            .put("room", s.room.name).put("controls", controls(s.controls)).put("virtMode", s.virtMode.name)
+            .put("room", s.room.name).put("controls", controls(s.controls)).put("virtMode2", s.virtMode.name)
             .put("virtStrength", s.virtStrength.toDouble()).put("amount", s.amount).put("preset", s.presetId ?: JSONObject.NULL)
             .put("shape", t.shape.name).put("base", t.base.name).put("depth", t.depth).put("gains", JSONArray(t.gains.map { it.toDouble() }))
             .put("bass", t.bass).put("loudness", t.loudness).put("limiter", t.limiter)
@@ -297,7 +311,7 @@ object ProfileJson {
         val g = o.optJSONArray("gains")?.let { a -> List(a.length()) { a.optDouble(it).toFloat() } }?.takeIf { it.size == 10 }
         val space = SpaceConfig(
             enumOr(o.optString("room"), RoomPreset.HALL), o.optJSONObject("controls")?.let { controls(it) } ?: RoomPreset.HALL.controls,
-            enumOr(o.optString("virtMode"), VirtMode.HEADPHONES), o.optDouble("virtStrength", .85).toFloat(),
+            enumOr(o.optString("virtMode2"), VirtMode.AUTO), o.optDouble("virtStrength", .85).toFloat(),
             o.optInt("amount", 68).coerceIn(0, 100), if (o.isNull("preset")) null else o.optString("preset", "concert"),
         )
         val tone = ToneConfig(

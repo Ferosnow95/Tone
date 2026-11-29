@@ -39,6 +39,8 @@ object Engine {
     const val NEW_SESSION_DEBOUNCE_MS = 700L
     const val COALESCE_MS = 100L
     private const val WATCHDOG_MS = 3_000L
+    const val MIN_INTERNAL_MS = 300L
+    private val INTERNAL = listOf("enable lost", "control lost", "watchdog", "not enabled (self)")
 
     private lateinit var app: Context
     lateinit var prefs: Prefs; private set
@@ -87,11 +89,12 @@ object Engine {
         DeviceCaps.active = prefs.caps?.let { runCatching { DeviceCaps.fromJson(org.json.JSONObject(it)) }.getOrNull() }
             ?.takeIf { it.probed && it.fingerprint == android.os.Build.FINGERPRINT }
         caps.value = DeviceCaps.current()
+        VirtSupport.load(prefs.virtRefused); VirtSupport.persist = { prefs.virtRefused = it }
         recomputeActive()
     }
 
     private fun recomputeActive() { activeProfile.value = profiles.value[route.value.cls] ?: Profile() }
-    private fun plan() = EffectPlan.build(activeProfile.value, DeviceCaps.current())
+    private fun plan() = EffectPlan.build(activeProfile.value, DeviceCaps.current(), route.value.cls, route.value.kind)
 
     // ------------------------------------------------------------ public control
 
@@ -114,10 +117,11 @@ object Engine {
     fun endGesture() = Diag.endGesture()
 
     /** Forgets the cached capability probe; the next chain creation probes again. */
-    fun reprobe() { DeviceCaps.active = null; prefs.caps = null; caps.value = DeviceCaps.DEFAULT; reattach() }
+    fun reprobe() { DeviceCaps.active = null; prefs.caps = null; VirtSupport.clear(); caps.value = DeviceCaps.DEFAULT; reattach() }
 
+    /** Probes once, after the first successful reverb create (the probe needs a live reverb). */
     private fun probeCaps(chain: SessionChain) {
-        if (DeviceCaps.active?.probed == true) return
+        if (DeviceCaps.active?.probed == true || chain.reverb.fx == null) return
         val c = runCatching { DeviceCapsProbe.run(chain) }.getOrNull() ?: return
         DeviceCaps.active = c; caps.value = c; prefs.caps = c.toJson().toString()
         chain.forgetAll()
@@ -328,6 +332,8 @@ object Engine {
             val seen = firstSeen.getOrPut(s) { now }
             val wait = NEW_SESSION_DEBOUNCE_MS - (now - seen)
             if (wait > 0) { scope.launch { delay(wait + 20); requestPoll() }; continue }
+            // the OPEN broadcast can arrive before the session has a track; creating then fails with -3
+            if (afd != null && t.fp == null && now - seen < 2500) { scope.launch { delay(200); requestPoll() }; continue }
             val chain = SessionChain(s, t.pkg, myPid)
             chain.onTrouble = { c, reason -> onTrouble(c, reason) }
             chain.fingerprint = t.fp
@@ -335,11 +341,22 @@ object Engine {
             probeCaps(chain)
             val notes = chain.push(plan(), force = true)
             chains[s] = chain
-            ReassertLog.add("create", s, t.pkg, "new session", (made + notes + chain.failed.map { "${it.name}: ${it.error}" }).joinToString("; "))
+            ReassertLog.add("create", s, t.pkg, "new session", (made + notes + chain.hardFailed.map { "${it.name}: ${it.error}" }).joinToString("; "))
+            if (made.isNotEmpty()) Viz.refresh("effects created")
+            scheduleRetry(chain)
         }
         firstSeen.keys.retainAll(targetIds)
         chainActive.value = chains.values.any { it.anyCreated }
         statuses(list, afd)
+    }
+
+    /** Quick retries (200 ms, 500 ms, 1 s, then 2 s) for effects that failed to create. */
+    private fun scheduleRetry(c: SessionChain) {
+        if (!c.retrying) { c.retryStep = 0; return }
+        val step = c.retryStep++
+        if (step > 8) return
+        val d = if (step < 3) longArrayOf(200, 500, 1000)[step] else 2000L
+        scope.launch { delay(d); requestReassert(c.session, "create retry") }
     }
 
     private fun holderOf(af: AfDump, pid: Int): String = Verify.holderName(af, pid) { p ->
@@ -399,9 +416,20 @@ object Engine {
                     val reasons = (all + (batch[c.session] ?: emptySet()))
                     if (reasons.isEmpty()) continue
                     if (now < c.holdOffUntil) { continue }
+                    // internal triggers (our own effect callbacks and watchdog) never loop faster than every 300 ms per session
+                    val internal = reasons.all { r -> INTERNAL.any { r.startsWith(it) } }
+                    if (internal && now - c.lastAssertAt < MIN_INTERNAL_MS) {
+                        val wait = MIN_INTERNAL_MS - (now - c.lastAssertAt) + 5
+                        val r = reasons.first()
+                        scope.launch { delay(wait); requestReassert(c.session, r) }
+                        continue
+                    }
                     val made = c.ensure()
+                    if ("Reverb" in made) probeCaps(c)
+                    if (made.isNotEmpty()) Viz.refresh("recreated ${made.joinToString()}")
                     val force = reasons.any { it != "settings changed" }
                     val notes = c.push(plan(), force = force)
+                    scheduleRetry(c)
                     if (force || made.isNotEmpty() || notes.isNotEmpty())
                         ReassertLog.add("reassert", c.session, c.pkg, reasons.sorted().joinToString(" + "), (made.map { "recreated $it" } + notes).joinToString("; "))
                 }
@@ -436,12 +464,15 @@ object Engine {
                 c.slots.forEachIndexed { i, s ->
                     val fx = s.fx
                     if (fx == null) { if (s.error == null) problems += "${s.name} missing"; return@forEachIndexed }
+                    // our own change is still settling
+                    if (c.recentlyTouched(i)) return@forEachIndexed
                     val id = runCatching { fx.id }.getOrNull() ?: run { problems += "${s.name} dead"; return@forEachIndexed }
                     val chk = Verify.check(af, id, myPid)
                     when {
                         !chk.present -> problems += "${s.name} not in dump"
-                        !chk.weHaveControl -> { problems += "${s.name} no control"; holderPid = holderPid ?: chk.holderPid; if (holderEffect.isEmpty()) holderEffect = s.name }
-                        c.wanted[i] && chk.enabled != true -> problems += "${s.name} not enabled"
+                        chk.holderPid != null -> { problems += "${s.name} no control"; holderPid = holderPid ?: chk.holderPid; if (holderEffect.isEmpty()) holderEffect = s.name }
+                        !chk.weHaveControl -> problems += "${s.name} no control (self)"
+                        c.wanted[i] && chk.enabled != true -> problems += "${s.name} not enabled (self)"
                     }
                 }
                 if (problems.isEmpty()) {
@@ -450,12 +481,12 @@ object Engine {
                     continue
                 }
                 val hp = holderPid
-                if (hp != null) holders[c.session] = Conflict(holderOf(af, hp), hp, holderEffect, c.session, c.pkg)
-                else if (problems.none { it.contains("no control") }) holders.remove(c.session)
+                // "another app" only when the dump shows another pid holding control of one of our effects
+                if (hp != null) holders[c.session] = Conflict(holderOf(af, hp), hp, holderEffect, c.session, c.pkg) else holders.remove(c.session)
                 ReassertLog.add("watchdog", c.session, c.pkg, problems.joinToString(", "))
                 if (now >= c.holdOffUntil) {
-                    // a problem is a trouble event: it counts toward the back-off, then re-asserts
-                    onTrouble(c, "watchdog: ${problems.first()}")
+                    if (hp != null) onTrouble(c, "watchdog: ${problems.first()}")
+                    else requestReassert(c.session, "watchdog: ${problems.first()}")   // self-inflicted: repair without counting toward back-off
                 }
             }
             statuses(lastPlayers, af)
@@ -466,6 +497,7 @@ object Engine {
         if (chains.isNotEmpty()) ReassertLog.add("release", null, null, "all effects ($why)")
         chains.values.forEach { it.release() }
         chains.clear(); holders.clear(); firstSeen.clear()
+        Viz.refresh("effects released ($why)")
         chainActive.value = false
         players.value = players.value.map { it.copy(state = if (enabled.value) PlayerState.WAITING else PlayerState.OFF, blockedBy = null) }
         conflicts.value = emptyList()

@@ -149,7 +149,7 @@ private fun Pill(text: String, on: Boolean, warn: Boolean, onClick: () -> Unit) 
 private fun Tiles(p: Profile, modifier: Modifier, onOpen: (Int) -> Unit) {
     val s = p.space
     val rp = ReverbMath.toParams(s.controls, s.amount / 100f)
-    val virtName = when (s.virtMode) { VirtMode.HEADPHONES -> "Binaural"; VirtMode.SPEAKER -> "Transaural"; VirtMode.OFF -> "Off" }
+    val virtName = when (s.virtMode) { VirtMode.AUTO -> if (Engine.route.value.cls == app.spaceeq.core.DeviceClass.HEADPHONES) "Binaural" else "Transaural"; VirtMode.HEADPHONES -> "Binaural"; VirtMode.SPEAKER -> "Transaural"; VirtMode.OFF -> "Off" }
     val maxG = p.tone.gains.max()
     val rOn = p.isEffective(Toggle.REVERB); val vOn = p.isEffective(Toggle.VIRTUALIZER); val eOn = p.isEffective(Toggle.EQ)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

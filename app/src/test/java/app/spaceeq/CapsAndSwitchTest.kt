@@ -22,7 +22,7 @@ class CapsAndSwitchTest {
     }
 
     @Test fun capsRoundTripThroughJson() {
-        val c = DeviceCaps.DEFAULT.copy(fingerprint = "fp", probed = true, reverb = DeviceCaps.DEFAULT.reverb + (7 to ParamCap(false, 0, 0)) + (2 to ParamCap(true, 100, 7000)), loudMaxMb = 1500, dpMaxDb = 12f)
+        val c = DeviceCaps.DEFAULT.copy(fingerprint = "fp", probed = true, reverb = DeviceCaps.DEFAULT.reverb + (7 to ParamCap(false, 0, 0)) + (5 to ParamCap(true, 0, 300)) + (2 to ParamCap(true, 100, 7000)), loudMaxMb = 1500, dpMaxDb = 12f)
         val back = DeviceCaps.fromJson(org.json.JSONObject(c.toJson().toString()))!!
         assertEquals(PreDelayMode.REFLECTIONS_DELAY, back.preDelayMode); assertEquals(7000, back.decayMax); assertEquals(1500, back.loudMaxMb); assertEquals(12f, back.dpMaxDb, 0f)
         assertFalse(back.supported(7)); assertTrue(back.probed)
@@ -79,5 +79,47 @@ class CapsAndSwitchTest {
         ReassertLog.clear()
         Diag.record(WriteRecord(2, 0, 7, "p", "Reverb", "decayTime", "3000", "0", "3000", false))
         assertTrue(ReassertLog.entries.value.none { it.kind == "rejected" })
+    }
+
+    @Test fun builtInDefaultsMatchThePhone() {
+        val c = DeviceCaps.DEFAULT
+        assertEquals(PreDelayMode.REVERB_DELAY, c.preDelayMode); assertEquals(65, c.max(7)); assertEquals(7000, c.decayMax)
+        assertFalse(c.supported(4)); assertFalse(c.supported(5)); assertEquals(0, c.max(6)); assertEquals(-6000, c.min(6))
+        assertEquals(-60f, c.dpMinDb, 0f); assertEquals(30f, c.dpMaxDb, 0f)
+        val w = ReverbWire.writes(ReverbMath.toParams(RoomPreset.HALL.controls, 1f)).map { it.first }
+        assertFalse(4 in w); assertFalse(5 in w)
+    }
+
+    @Test fun wetSpansTheWholeRangeAndNeverBoosts() {
+        assertEquals(0, ReverbMath.toParams(RoomPreset.HALL.controls.copy(wet = 1f), 1f).reverbMb)
+        assertTrue(ReverbMath.toParams(RoomPreset.HALL.controls.copy(wet = .5f), 1f).reverbMb in -3500..-2500)
+    }
+
+    @Test fun virtualizerModeFollowsTheRouteByDefault() {
+        VirtSupport.load(null)
+        assertTrue(VirtMath.toParams(VirtMode.AUTO, 1f, 1f, cls = DeviceClass.HEADPHONES, routeKey = "Bluetooth")!!.binaural)
+        val sp = VirtMath.toParams(VirtMode.AUTO, 1f, 1f, cls = DeviceClass.SPEAKER, routeKey = "speaker")!!
+        assertFalse(sp.binaural); assertFalse(sp.auto)
+        assertTrue(EffectPlan.build(Profile(), DeviceCaps.DEFAULT, DeviceClass.HEADPHONES, "Bluetooth").virt!!.binaural)
+    }
+
+    @Test fun refusedModeFallsBackToAutoAndIsCachedPerOutput() {
+        VirtSupport.load(null)
+        assertTrue(VirtSupport.refuse("TRANSAURAL", "Bluetooth")); assertFalse(VirtSupport.refuse("TRANSAURAL", "Bluetooth"))
+        val bt = VirtMath.toParams(VirtMode.SPEAKER, 1f, 1f, routeKey = "Bluetooth")!!
+        assertTrue(bt.auto)
+        assertFalse(VirtMath.toParams(VirtMode.SPEAKER, 1f, 1f, routeKey = "speaker")!!.auto)
+        VirtSupport.load("TRANSAURAL@speaker"); assertTrue(VirtSupport.refused("TRANSAURAL", "speaker")); assertFalse(VirtSupport.refused("TRANSAURAL", "Bluetooth"))
+        VirtSupport.load(null)
+    }
+
+    @Test fun presetsKeepTheUsersModeChoice() {
+        val c = SpaceConfig(virtMode = VirtMode.OFF).withPreset(SPACE_PRESETS[0])
+        assertEquals(VirtMode.OFF, c.virtMode)
+    }
+
+    @Test fun profilesWithoutAModeKeyDefaultToAuto() {
+        val back = ProfileJson.fromJson(org.json.JSONObject("{\"space\":{\"virtMode\":\"SPEAKER\"}}"))
+        assertEquals(VirtMode.AUTO, back.space.virtMode)
     }
 }

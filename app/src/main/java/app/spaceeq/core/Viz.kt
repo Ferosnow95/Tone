@@ -42,35 +42,68 @@ object Viz {
     val available = MutableStateFlow(true)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
-    private var session: Int? = null
+    @Volatile private var session: Int? = null
+
+    /** What the tap is doing, for the diagnostics export. */
+    data class State(
+        val session: Int?, val attachedTo: Int?, val enabled: Boolean, val captureSize: Int, val lastDataAt: Long,
+        val lastSignalAt: Long, val recreates: Int, val usingGlobal: Boolean, val error: String?,
+    )
+    val state = MutableStateFlow(State(null, null, false, 0, 0, 0, 0, false, null))
+    @Volatile private var recreates = 0
 
     fun start() {
-        scope.launch { target.collect { s -> if (s != session) { session = s; restart(s) } } }
+        scope.launch { target.collect { s -> if (s != session) { session = s; recreates = 0; restart(s) } } }
     }
 
-    private fun restart(s: Int?) {
+    /** Drops and recreates the Visualizer; called when sessions or effects were recreated. */
+    fun refresh(reason: String) {
+        val s = session ?: return
+        ReassertLog.add("viz", s, null, "visualizer re-attach", reason)
+        scope.launch { restart(s) }
+    }
+
+    @Synchronized private fun restart(s: Int?) {
         job?.cancel()
-        if (s == null) { frame.value = VizFrame(); return }
+        if (s == null) { frame.value = VizFrame(); state.value = state.value.copy(session = null, attachedTo = null, enabled = false); return }
         job = scope.launch {
-            var v: Visualizer? = null
-            try {
-                v = Visualizer(s).also { it.captureSize = 1024; it.enabled = true }
-                available.value = true
-                val wave = ByteArray(1024); val fft = ByteArray(1024)
-                val sr = (v.samplingRate / 1000).coerceAtLeast(8000)
-                var cur = VizFrame()
-                while (isActive) {
-                    if (v.getWaveForm(wave) == Visualizer.SUCCESS && v.getFft(fft) == Visualizer.SUCCESS) {
-                        val m = measure(wave, fft, sr)
-                        cur = smooth(cur, m)
-                        frame.value = cur
-                        push(VizSnap(System.currentTimeMillis(), m.rmsDb.toDouble(), m.centroid.toDouble()))
+            var useGlobal = false
+            var silentRounds = 0
+            while (isActive) {
+                var v: Visualizer? = null
+                val tgt = if (useGlobal) 0 else s
+                try {
+                    v = Visualizer(tgt).also { it.captureSize = 1024; it.enabled = true }
+                    available.value = true
+                    state.value = State(s, tgt, true, v.captureSize, state.value.lastDataAt, state.value.lastSignalAt, recreates, useGlobal, null)
+                    val wave = ByteArray(1024); val fft = ByteArray(1024)
+                    val sr = (v.samplingRate / 1000).coerceAtLeast(8000)
+                    var cur = VizFrame()
+                    var lastSignal = System.currentTimeMillis()
+                    val limit = if (silentRounds < 4) 4000L else 15000L
+                    while (isActive) {
+                        val now = System.currentTimeMillis()
+                        if (v.getWaveForm(wave) == Visualizer.SUCCESS && v.getFft(fft) == Visualizer.SUCCESS) {
+                            val m = measure(wave, fft, sr)
+                            cur = smooth(cur, m)
+                            frame.value = cur
+                            push(VizSnap(now, m.rmsDb.toDouble(), m.centroid.toDouble()))
+                            if (m.rmsDb > -70f) { lastSignal = now; silentRounds = 0 }
+                            state.value = state.value.copy(lastDataAt = now, lastSignalAt = if (m.rmsDb > -70f) now else state.value.lastSignalAt)
+                        }
+                        // data stopped while audio plays: the tap went stale, so recreate it (the global mix every other time)
+                        if (now - lastSignal > limit && Engine.playing.value) break
+                        delay(if (uiVisible || forceFast) 33 else 1000)
                     }
-                    delay(if (uiVisible || forceFast) 33 else 1000)
-                }
-            } catch (t: Throwable) {
-                available.value = false; frame.value = VizFrame()
-            } finally { runCatching { v?.enabled = false; v?.release() } }
+                    if (!isActive) break
+                    silentRounds++; recreates++; useGlobal = !useGlobal && silentRounds % 2 == 1
+                    ReassertLog.add("viz", s, null, "visualizer silent while playing; re-attaching", if (useGlobal) "falling back to the global mix" else "session tap")
+                } catch (t: Throwable) {
+                    available.value = false; frame.value = VizFrame()
+                    state.value = state.value.copy(enabled = false, error = t.toString())
+                    delay(1500); useGlobal = !useGlobal
+                } finally { runCatching { v?.enabled = false; v?.release() } }
+            }
         }
     }
 

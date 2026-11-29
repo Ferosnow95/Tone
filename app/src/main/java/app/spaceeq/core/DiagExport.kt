@@ -53,7 +53,7 @@ object DiagExport {
         val summary = JSONObject().put("total", writes.size).put("mismatches", mism.size).put("mismatchList", JSONArray(mism.takeLast(200).map { it.toJson() }))
         ZipOutputStream(out.outputStream().buffered()).use { z ->
             fun put(name: String, text: String) { z.putNextEntry(ZipEntry(name)); z.write(text.toByteArray()); z.closeEntry() }
-            put("README.txt", "Space EQ diagnostics $stamp\nevents.txt: re-assert/event ring buffer\nsettings.json: UI values and the engine values they map to\neffects.json: per session and effect state\nwrite_log.json/txt: every parameter write with return code and readback (mismatches flagged)\ndp_config.json: DynamicsProcessing as applied\ncapabilities.json: probed parameter ranges\nselfcheck.json: switch states and bypass vs maximum sweep\nverbose_trace.txt: per-change traces (when Verbose is on)\ndumpsys_*.txt, logcat.txt, device.json\n")
+            put("README.txt", "Space EQ diagnostics $stamp\nevents.txt: re-assert/event ring buffer\nsettings.json: UI values and the engine values they map to\neffects.json: per session and effect state\nwrite_log.json/txt: every parameter write with return code and readback (mismatches flagged)\ndp_config.json: DynamicsProcessing as applied\ncapabilities.json: probed parameter ranges and refused virtualizer modes\nvisualizer.json: Visualizer state (enabled, capture size, last data)\nselfcheck.json: switch states and bypass vs maximum sweep\nverbose_trace.txt: per-change traces (when Verbose is on)\ndumpsys_*.txt, logcat.txt, device.json\n")
             put("events.txt", ReassertLog.export())
             put("verbose_trace.txt", Diag.traceLines().joinToString("\n").ifEmpty { "(verbose logging was off)" })
             put("settings.json", DiagJson.settings(Engine.profiles.value, Engine.route.value.cls).toString(2))
@@ -62,6 +62,9 @@ object DiagExport {
             put("write_log.txt", writes.joinToString("\n") { it.line() })
             put("dp_config.json", dpConfigs.toString(2))
             put("capabilities.json", DeviceCaps.current().toJson().toString(2))
+            put("visualizer.json", Viz.state.value.let { v -> JSONObject().put("session", v.session ?: JSONObject.NULL).put("attachedTo", v.attachedTo ?: JSONObject.NULL).put("enabled", v.enabled).put("captureSize", v.captureSize)
+                .put("lastDataAgoMs", if (v.lastDataAt == 0L) JSONObject.NULL else System.currentTimeMillis() - v.lastDataAt).put("lastSignalAgoMs", if (v.lastSignalAt == 0L) JSONObject.NULL else System.currentTimeMillis() - v.lastSignalAt)
+                .put("recreates", v.recreates).put("usingGlobalMix", v.usingGlobal).put("error", v.error ?: JSONObject.NULL) }.toString(2))
             put("selfcheck.json", JSONObject().put("switches", Engine.profiles.value.entries.associate { it.key.name to JSONObject(ProfileJson.toJson(it.value).getJSONObject("switches").toString()).put("limiter", it.value.tone.limiter) }.let { m -> JSONObject().also { o -> m.forEach { (k, v) -> o.put(k, v) } } }).put("status", Diag.selfCheckStatus.value).put("results", JSONArray(Diag.selfCheck.value.map { it.toJson() })).toString(2))
             put("dumpsys_audio_flinger.txt", flinger)
             put("dumpsys_audio.txt", audio)

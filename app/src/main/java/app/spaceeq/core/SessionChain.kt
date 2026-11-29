@@ -5,8 +5,10 @@ import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Virtualizer
 
 /** The effects Space EQ holds on one audio session. */
+const val SELF_MS = 1500L
+
 class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
-    class Slot(val name: String, var fx: AudioEffect? = null, var error: String? = null)
+    class Slot(val name: String, var fx: AudioEffect? = null, var error: String? = null, var attempts: Int = 0)
 
     val reverb = Slot("Reverb"); val virt = Slot("Virtualizer"); val dp = Slot("Equalizer"); val loud = Slot("Loudness")
     val slots get() = listOf(dp, reverb, virt, loud)
@@ -17,6 +19,12 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
     @Volatile var holdOffUntil = 0L
     @Volatile var contested = false
     val lossTimes = ArrayDeque<Long>()
+    /** When we last wrote to each slot (dp, reverb, virt, loud); the watchdog and listeners ignore our own changes for a while. */
+    val touchedAt = LongArray(4)
+    @Volatile var lastAssertAt = 0L
+    @Volatile var retryStep = 0
+    fun recentlyTouched(i: Int, ms: Long = SELF_MS) = System.currentTimeMillis() - touchedAt.getOrElse(i) { 0L } < ms
+    private fun touchAll() { val n = System.currentTimeMillis(); for (i in touchedAt.indices) touchedAt[i] = n }
     var wanted = BooleanArray(4)
     /** Last successfully written value per parameter; unchanged values are not written again unless forced. */
     private val last = HashMap<String, String>()
@@ -33,11 +41,13 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
             val fx = make()
             fx.setControlStatusListener { _, granted -> if (!granted) onTrouble(this, "control lost (${slot.name})") }
             fx.setEnableStatusListener { _, enabled ->
-                val w = wanted.getOrElse(slots.indexOf(slot)) { false }
-                if (!enabled && w) onTrouble(this, "enable lost (${slot.name})")
+                val i = slots.indexOf(slot)
+                val w = wanted.getOrElse(i) { false }
+                if (!enabled && w && !recentlyTouched(i)) onTrouble(this, "enable lost (${slot.name})")
             }
-            slot.fx = fx; slot.error = null
+            slot.fx = fx; slot.error = null; slot.attempts = 0
         } catch (t: Throwable) {
+            slot.attempts++
             slot.error = "${t.javaClass.simpleName}: ${t.cause?.message ?: t.message}"
         }
     }
@@ -60,8 +70,10 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         return made
     }
 
-    private fun rec(effect: String, param: String, written: String, rc: String, readback: String, mismatch: Boolean) =
+    private fun rec(effect: String, param: String, written: String, rc: String, readback: String, mismatch: Boolean) {
+        slots.indexOfFirst { it.name == effect }.takeIf { it >= 0 }?.let { touchedAt[it] = System.currentTimeMillis() }
         Diag.record(WriteRecord(System.currentTimeMillis(), Diag.currentChange, session, pkg, effect, param, written, rc, readback, mismatch))
+    }
 
     private val nativeOrder = java.nio.ByteOrder.nativeOrder()
     private fun readInt(fx: AudioEffect, id: Int, size: Int): Int? = try {
@@ -77,6 +89,7 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
      */
     fun push(plan: EffectPlan, bypass: Boolean = false, force: Boolean = false): List<String> {
         val notes = ArrayList<String>()
+        touchAll(); lastAssertAt = System.currentTimeMillis()
         wanted = if (bypass) BooleanArray(4) else booleanArrayOf(plan.dpOn, plan.reverb != null, plan.virt != null, plan.loudnessMb != null)
         (dp.fx as? DynamicsProcessing)?.let { fx -> if (wanted[0]) pushDp(fx, plan, notes, force) }
         reverb.fx?.let { fx ->
@@ -96,17 +109,27 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         }
         (virt.fx as? Virtualizer)?.let { fx ->
             plan.virt?.takeIf { wanted[2] }?.let { p ->
-                if (changed("Virtualizer.all", "${p.binaural}/${p.strength}", force)) runCatching {
+                val sig = "${p.binaural}/${p.auto}/${p.strength}"
+                if (changed("Virtualizer.all", sig, force)) runCatching {
                     @Suppress("DEPRECATION")
-                    val ok = fx.forceVirtualizationMode(if (p.binaural) Virtualizer.VIRTUALIZATION_MODE_BINAURAL else Virtualizer.VIRTUALIZATION_MODE_TRANSAURAL)
-                    val mode = runCatching { fx.virtualizationMode }.getOrNull()
-                    val want = if (p.binaural) Virtualizer.VIRTUALIZATION_MODE_BINAURAL else Virtualizer.VIRTUALIZATION_MODE_TRANSAURAL
-                    rec("Virtualizer", "forceMode", if (p.binaural) "BINAURAL" else "TRANSAURAL", ok.toString(), "mode=$mode", mode != null && mode != want)
-                    if (!ok) notes += "virtualizer force mode refused"
+                    fun force(m: Int) = fx.forceVirtualizationMode(m)
+                    val want = when { p.auto -> Virtualizer.VIRTUALIZATION_MODE_AUTO; p.binaural -> Virtualizer.VIRTUALIZATION_MODE_BINAURAL; else -> Virtualizer.VIRTUALIZATION_MODE_TRANSAURAL }
+                    val name = when { p.auto -> "AUTO"; p.binaural -> "BINAURAL"; else -> "TRANSAURAL" }
+                    var ok = force(want)
+                    var mode = runCatching { fx.virtualizationMode }.getOrNull()
+                    rec("Virtualizer", "forceMode", name, ok.toString(), "mode=$mode", ok && mode != null && mode != want)
+                    if (!ok && !p.auto) {
+                        // a refused mode is cached per output and never retried; the effect picks its own mode instead
+                        val key = if (p.binaural) "BINAURAL" else "TRANSAURAL"
+                        if (VirtSupport.refuse(key, p.routeKey)) ReassertLog.add("virtmode", session, pkg, "$key refused on ${p.routeKey.ifEmpty { "this output" }}; using automatic mode")
+                        ok = force(Virtualizer.VIRTUALIZATION_MODE_AUTO)
+                        mode = runCatching { fx.virtualizationMode }.getOrNull()
+                        rec("Virtualizer", "forceMode", "AUTO (fallback)", ok.toString(), "mode=$mode", false)
+                    }
                     fx.setStrength(p.strength.toShort())
                     val rb = runCatching { fx.roundedStrength.toInt() }.getOrNull()
                     rec("Virtualizer", "strength", p.strength.toString(), "0", rb?.toString() ?: "n/a", rb != null && kotlin.math.abs(rb - p.strength) > 2)
-                    last["Virtualizer.all"] = "${p.binaural}/${p.strength}"
+                    last["Virtualizer.all"] = sig
                 }.onFailure { notes += "virtualizer: ${it.message}"; rec("Virtualizer", "set", "-", "exception", it.message ?: "", true) }
             }
         }
@@ -213,6 +236,9 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
     fun hasControlAll(): Boolean = slots.filter { it.fx != null }.all { s -> runCatching { s.fx!!.hasControl() }.getOrDefault(false) }
     val anyCreated get() = slots.any { it.fx != null }
     val failed get() = slots.filter { it.fx == null && it.error != null }
+    /** Creation failures worth reporting: a first few -3 results (no track on the session yet) are only retried. */
+    val hardFailed get() = failed.filter { !(it.error!!.contains(Regex("-3\\b")) && it.attempts < 4) }
+    val retrying get() = failed.isNotEmpty()
 
     fun release() {
         slots.forEach { s -> s.fx?.let { runCatching { it.setEnabled(false) }; runCatching { it.release() } }; s.fx = null }
