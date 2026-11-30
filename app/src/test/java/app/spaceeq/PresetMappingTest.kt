@@ -128,7 +128,7 @@ class PresetMappingTest {
         val plan = EffectPlan.build(Profile())
         assertNotNull(plan.reverb); assertNotNull(plan.virt)
         assertTrue(plan.limiter); assertEquals(0f, plan.preampDb, 0f)
-        assertEquals(10, plan.eqGains.size); assertEquals(300, plan.loudnessMb)
+        assertEquals(Grid.N, plan.eqGains.size); assertEquals(300, plan.loudnessMb)
         val off = EffectPlan.build(Profile(SpaceConfig(amount = 0), ToneConfig(loudness = 0)))
         assertNull(off.reverb); assertNull(off.virt); assertNull(off.loudnessMb)
         val noLimiter = EffectPlan.build(Profile(tone = ToneConfig(limiter = false, bass = 100)))

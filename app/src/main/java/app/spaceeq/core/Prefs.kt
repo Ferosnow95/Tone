@@ -12,6 +12,8 @@ class Prefs(ctx: Context) {
     var virtRefused: String? get() = sp.getString("virtRefused", null); set(v) { sp.edit().putString("virtRefused", v).apply() }
     var setupDone: Boolean get() = sp.getBoolean("setupDone", false); set(v) { sp.edit().putBoolean("setupDone", v).apply() }
 
+    var autoEq: String? get() = sp.getString("autoeq_devices", null); set(v) { sp.edit().putString("autoeq_devices", v).apply() }
+
     fun loadProfiles(): Map<DeviceClass, Profile> = DeviceClass.entries.associateWith { c ->
         runCatching { ProfileJson.fromJson(JSONObject(sp.getString("profile_${c.name}", null) ?: error("none"))) }
             .getOrElse { if (c == DeviceClass.SPEAKER) defaultSpeaker() else Profile() }

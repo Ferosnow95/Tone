@@ -5,7 +5,9 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 
-data class RouteInfo(val cls: DeviceClass, val kind: String, val name: String) {
+data class RouteInfo(val cls: DeviceClass, val kind: String, val name: String, val address: String = "") {
+    /** Stable id of the output: the Bluetooth address when there is one, else the name. */
+    val key get() = "$kind:${address.ifBlank { name }}"
     companion object { val UNKNOWN = RouteInfo(DeviceClass.SPEAKER, "speaker", "Speaker") }
 }
 
@@ -23,8 +25,8 @@ object Route {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
         val devs = runCatching { am.getAudioDevicesForAttributes(attrs) }.getOrDefault(emptyList())
-        devs.firstOrNull { it.type in BT }?.let { return RouteInfo(DeviceClass.HEADPHONES, "Bluetooth", it.productName?.toString()?.ifBlank { null } ?: "Bluetooth") }
-        devs.firstOrNull { it.type in WIRED }?.let { return RouteInfo(DeviceClass.HEADPHONES, "Wired", it.productName?.toString()?.ifBlank { null } ?: "Wired headphones") }
+        devs.firstOrNull { it.type in BT }?.let { return RouteInfo(DeviceClass.HEADPHONES, "Bluetooth", it.productName?.toString()?.ifBlank { null } ?: "Bluetooth", it.address) }
+        devs.firstOrNull { it.type in WIRED }?.let { return RouteInfo(DeviceClass.HEADPHONES, "Wired", it.productName?.toString()?.ifBlank { null } ?: "Wired headphones", it.address) }
         devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_HDMI || it.type == AudioDeviceInfo.TYPE_HDMI_ARC || it.type == AudioDeviceInfo.TYPE_HDMI_EARC }
             ?.let { return RouteInfo(DeviceClass.SPEAKER, "HDMI", "HDMI") }
         return RouteInfo(DeviceClass.SPEAKER, "speaker", "Speaker")

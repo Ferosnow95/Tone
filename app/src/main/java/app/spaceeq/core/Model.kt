@@ -159,6 +159,20 @@ data class ToneConfig(
     val bass: Int = 40,
     val loudness: Int = 30,
     val limiter: Boolean = true,
+    /** Corner of the bass shelf in Hz (the bass tuner). */
+    val bassFreq: Int = Layers.BASS_FREQ_DEFAULT,
+    val target: TargetCurve = TargetCurve.OFF,
+    /** Bass and treble tilt in dB, -6..6. */
+    val bassTilt: Float = 0f,
+    val trebleTilt: Float = 0f,
+    /** -100 (left) to 100 (right). */
+    val balance: Int = 0,
+    val ddc: DdcData? = null,
+    /** 0..100 amounts. */
+    val warmth: Int = 0,
+    val dynBass: Int = 0,
+    val dynamics: Int = 0,
+    val night: Boolean = false,
 )
 
 object EqMath {
@@ -226,6 +240,7 @@ enum class DeviceClass(val label: String) { HEADPHONES("Headphones"), SPEAKER("S
 
 enum class Toggle(val label: String) {
     SPACE("Space"), TONE("Tone"), REVERB("Reverb"), VIRTUALIZER("Virtualizer"), EQ("EQ"), BASS("Bass boost"), LOUDNESS("Loudness"), LIMITER("Limiter"),
+    AUTOEQ("AutoEQ"), DDC("DDC"), COMP("Dynamics"), DYNBASS("Dynamic bass"), WARMTH("Warmth"),
 }
 
 /** Per-effect and master on/off state. Master off disables its children without touching their own switches. */
@@ -233,56 +248,91 @@ data class Switches(
     val space: Boolean = true, val tone: Boolean = true,
     val reverb: Boolean = true, val virtualizer: Boolean = true,
     val eq: Boolean = true, val bass: Boolean = true, val loudness: Boolean = true,
+    val autoeq: Boolean = true, val ddc: Boolean = true, val comp: Boolean = true, val dynBass: Boolean = true, val warmth: Boolean = true,
 ) {
     val reverbOn get() = space && reverb
     val virtOn get() = space && virtualizer
     val eqOn get() = tone && eq
     val bassOn get() = tone && bass
     val loudnessOn get() = tone && loudness
+    val autoEqOn get() = tone && autoeq
+    val ddcOn get() = tone && ddc
+    val compOn get() = tone && comp
+    val dynBassOn get() = tone && dynBass
+    val warmthOn get() = tone && warmth
 }
 
-data class Profile(val space: SpaceConfig = SpaceConfig(), val tone: ToneConfig = ToneConfig(), val switches: Switches = Switches()) {
+data class Profile(val space: SpaceConfig = SpaceConfig(), val tone: ToneConfig = ToneConfig(), val switches: Switches = Switches(), val style: String? = null) {
+    val styleLabel get() = EFFECT_STYLES.firstOrNull { it.id == style }?.label
     fun isOn(t: Toggle): Boolean = when (t) {
         Toggle.SPACE -> switches.space; Toggle.TONE -> switches.tone; Toggle.REVERB -> switches.reverb; Toggle.VIRTUALIZER -> switches.virtualizer
         Toggle.EQ -> switches.eq; Toggle.BASS -> switches.bass; Toggle.LOUDNESS -> switches.loudness; Toggle.LIMITER -> tone.limiter
+        Toggle.AUTOEQ -> switches.autoeq; Toggle.DDC -> switches.ddc; Toggle.COMP -> switches.comp; Toggle.DYNBASS -> switches.dynBass; Toggle.WARMTH -> switches.warmth
     }
     /** What actually runs: the switch and its master. */
     fun isEffective(t: Toggle): Boolean = when (t) {
         Toggle.SPACE -> switches.space; Toggle.TONE -> switches.tone; Toggle.REVERB -> switches.reverbOn; Toggle.VIRTUALIZER -> switches.virtOn
         Toggle.EQ -> switches.eqOn; Toggle.BASS -> switches.bassOn; Toggle.LOUDNESS -> switches.loudnessOn; Toggle.LIMITER -> switches.tone && tone.limiter
+        Toggle.AUTOEQ -> switches.autoEqOn; Toggle.DDC -> switches.ddcOn; Toggle.COMP -> switches.compOn; Toggle.DYNBASS -> switches.dynBassOn; Toggle.WARMTH -> switches.warmthOn
     }
     fun with(t: Toggle, on: Boolean): Profile = when (t) {
         Toggle.SPACE -> copy(switches = switches.copy(space = on)); Toggle.TONE -> copy(switches = switches.copy(tone = on))
         Toggle.REVERB -> copy(switches = switches.copy(reverb = on)); Toggle.VIRTUALIZER -> copy(switches = switches.copy(virtualizer = on))
         Toggle.EQ -> copy(switches = switches.copy(eq = on)); Toggle.BASS -> copy(switches = switches.copy(bass = on))
         Toggle.LOUDNESS -> copy(switches = switches.copy(loudness = on)); Toggle.LIMITER -> copy(tone = tone.copy(limiter = on))
+        Toggle.AUTOEQ -> copy(switches = switches.copy(autoeq = on)); Toggle.DDC -> copy(switches = switches.copy(ddc = on))
+        Toggle.COMP -> copy(switches = switches.copy(comp = on)); Toggle.DYNBASS -> copy(switches = switches.copy(dynBass = on)); Toggle.WARMTH -> copy(switches = switches.copy(warmth = on))
     }
 }
 
 /** Everything an effect chain needs, computed once from a profile; null means that stage is off (and disabled, not flattened). */
 data class EffectPlan(
     val reverb: ReverbParams?, val virt: VirtParams?,
+    /** Pre-EQ band gains on the [Grid] (all layers summed) and the band upper edges. */
     val eqGains: FloatArray, val eqEdges: FloatArray, val preampDb: Float, val limiter: Boolean,
     val loudnessMb: Int?,
-    /** The DynamicsProcessing effect runs at all (EQ, bass or limiter wanted). */
+    /** The DynamicsProcessing effect runs at all (EQ, bass, compressor, balance or limiter wanted). */
     val dpOn: Boolean = true,
-    /** The pre-EQ stage inside it is enabled (EQ or bass wanted). */
+    /** The pre-EQ stage inside it is enabled (any EQ layer wanted). */
     val eqStageOn: Boolean = true,
+    /** Post-EQ (warmth, applied after the compressor). */
+    val postGains: FloatArray = Grid.zeros(), val postStageOn: Boolean = false,
+    /** Input gain per channel (left, right): preamp plus balance. */
+    val inputGainsDb: FloatArray = floatArrayOf(preampDb, preampDb),
+    val mbc: MbcPlan = MbcPlan.OFF,
+    val limiterCfg: LimiterCfg = LimiterCfg.DEFAULT,
+    val breakdown: EqBreakdown? = null,
 ) {
     companion object {
-        fun build(p: Profile, caps: DeviceCaps = DeviceCaps.current(), cls: DeviceClass = DeviceClass.HEADPHONES, routeKey: String = ""): EffectPlan {
-            val sw = p.switches
+        fun build(
+            p: Profile, caps: DeviceCaps = DeviceCaps.current(), cls: DeviceClass = DeviceClass.HEADPHONES, routeKey: String = "",
+            autoEq: AutoEqProfile? = null,
+        ): EffectPlan {
+            val sw = p.switches; val t = p.tone
             val amount = p.space.amount / 100f
             val rv = ReverbMath.toParams(p.space.controls, amount, caps).takeIf { sw.reverbOn && amount > 0f && p.space.controls.wet > 0f }
             val virt = VirtMath.toParams(p.space.virtMode, p.space.virtStrength, amount, caps, cls, routeKey).takeIf { sw.virtOn }
-            val eqPart = if (sw.eqOn) p.tone.gains else List(10) { 0f }
-            val bassDb = if (sw.bassOn) EqMath.bassDb(p.tone.bass) else 0f
-            val lo = maxOf(-15f, caps.dpMinDb); val hi = minOf(15f, caps.dpMaxDb)
-            val combined = EqMath.combined(eqPart, bassDb, lo, hi)
-            val limiter = sw.tone && p.tone.limiter
-            val loud = p.tone.loudness.takeIf { sw.loudnessOn && it > 0 }?.let { EqMath.loudnessMb(it).coerceIn(maxOf(0, caps.loudMinMb), caps.loudMaxMb) }
-            val eqStage = sw.eqOn || (sw.bassOn && p.tone.bass > 0)
-            return EffectPlan(rv, virt, combined, EqMath.bandEdges(), EqMath.preampDb(combined, limiter), limiter, loud, eqStage || limiter, eqStage)
+            val night = sw.compOn && t.night
+            val limiter = sw.tone && (t.limiter || night)
+            val b = EqLayers.compute(p, autoEq.takeIf { cls == DeviceClass.HEADPHONES }, caps)
+            val loud = t.loudness.takeIf { sw.loudnessOn && it > 0 }?.let { EqMath.loudnessMb(it).coerceIn(maxOf(0, caps.loudMinMb), caps.loudMaxMb) }
+
+            val dynBassDb = if (sw.dynBassOn && t.dynBass > 0) t.dynBass / 100f * MbcMath.MAX_DYN_BASS_DB else 0f
+            val compAmt = if (sw.compOn) t.dynamics / 100f else 0f
+            val warm = if (sw.warmthOn) t.warmth / 100f else 0f
+            val mbc = MbcMath.build(dynBassDb, compAmt, night, warm)
+            val lo = maxOf(EqLayers.MIN_DB, caps.dpMinDb); val hi = minOf(EqLayers.MAX_DB, caps.dpMaxDb)
+            val post = Biquad.toGrid(Layers.warmth(warm)).let { g -> FloatArray(Grid.N) { g[it].coerceIn(lo, hi) } }
+
+            val autoOn = autoEq != null && cls == DeviceClass.HEADPHONES && sw.autoEqOn
+            val layersOn = autoOn || (t.ddc != null && sw.ddcOn) || (sw.tone && (t.target != TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f))
+            val eqStage = sw.eqOn || (sw.bassOn && t.bass > 0) || layersOn
+            val bal = if (sw.tone) Balance.gains(t.balance) else floatArrayOf(0f, 0f)
+            val inGains = floatArrayOf(b.preampDb + bal[0], b.preampDb + bal[1])
+            val postOn = warm > 0f
+            val dpOn = eqStage || postOn || mbc.on || limiter || (sw.tone && t.balance != 0)
+            return EffectPlan(rv, virt, b.clamped, Grid.EDGES, b.preampDb, limiter, loud, dpOn, eqStage, post, postOn, inGains, mbc,
+                if (night) LimiterCfg.NIGHT else LimiterCfg.DEFAULT, b)
         }
     }
 }
@@ -302,7 +352,12 @@ object ProfileJson {
             .put("virtStrength", s.virtStrength.toDouble()).put("amount", s.amount).put("preset", s.presetId ?: JSONObject.NULL)
             .put("shape", t.shape.name).put("base", t.base.name).put("depth", t.depth).put("gains", JSONArray(t.gains.map { it.toDouble() }))
             .put("bass", t.bass).put("loudness", t.loudness).put("limiter", t.limiter)
-            .put("switches", JSONObject().put("space", p.switches.space).put("tone", p.switches.tone).put("reverb", p.switches.reverb).put("virtualizer", p.switches.virtualizer).put("eq", p.switches.eq).put("bass", p.switches.bass).put("loudness", p.switches.loudness))
+            .put("bassFreq", t.bassFreq).put("target", t.target.name).put("bassTilt", t.bassTilt.toDouble()).put("trebleTilt", t.trebleTilt.toDouble())
+            .put("balance", t.balance).put("warmth", t.warmth).put("dynBass", t.dynBass).put("dynamics", t.dynamics).put("night", t.night)
+            .put("ddc", t.ddc?.let { d -> JSONObject().put("name", d.name).put("sr", d.sampleRate).put("sections", d.sections).put("gains", JSONArray(d.gains.map { it.toDouble() })) } ?: JSONObject.NULL)
+            .put("style", p.style ?: JSONObject.NULL)
+            .put("switches", JSONObject().put("space", p.switches.space).put("tone", p.switches.tone).put("reverb", p.switches.reverb).put("virtualizer", p.switches.virtualizer).put("eq", p.switches.eq).put("bass", p.switches.bass).put("loudness", p.switches.loudness)
+                .put("autoeq", p.switches.autoeq).put("ddc", p.switches.ddc).put("comp", p.switches.comp).put("dynBass", p.switches.dynBass).put("warmth", p.switches.warmth))
     }
 
     inline fun <reified E : Enum<E>> enumOr(name: String?, d: E): E = enumValues<E>().firstOrNull { it.name == name } ?: d
@@ -317,11 +372,34 @@ object ProfileJson {
         val tone = ToneConfig(
             enumOr(o.optString("shape"), EqShape.V), enumOr(o.optString("base"), EqShape.V), o.optInt("depth", 60).coerceIn(0, 100),
             g ?: EqMath.shapeGains(EqShape.V, 60), o.optInt("bass", 40).coerceIn(0, 100), o.optInt("loudness", 30).coerceIn(0, 100), o.optBoolean("limiter", true),
+            o.optInt("bassFreq", Layers.BASS_FREQ_DEFAULT).coerceIn(Layers.BASS_FREQ_MIN, Layers.BASS_FREQ_MAX), enumOr(o.optString("target"), TargetCurve.OFF),
+            o.optDouble("bassTilt", 0.0).toFloat().coerceIn(-Layers.TILT_MAX, Layers.TILT_MAX), o.optDouble("trebleTilt", 0.0).toFloat().coerceIn(-Layers.TILT_MAX, Layers.TILT_MAX),
+            o.optInt("balance", 0).coerceIn(-100, 100), ddcFromJson(o.optJSONObject("ddc")), o.optInt("warmth", 0).coerceIn(0, 100), o.optInt("dynBass", 0).coerceIn(0, 100),
+            o.optInt("dynamics", 0).coerceIn(0, 100), o.optBoolean("night", false),
         )
         val sw = o.optJSONObject("switches")?.let { j ->
-            Switches(j.optBoolean("space", true), j.optBoolean("tone", true), j.optBoolean("reverb", true), j.optBoolean("virtualizer", true), j.optBoolean("eq", true), j.optBoolean("bass", true), j.optBoolean("loudness", true))
+            Switches(j.optBoolean("space", true), j.optBoolean("tone", true), j.optBoolean("reverb", true), j.optBoolean("virtualizer", true), j.optBoolean("eq", true), j.optBoolean("bass", true), j.optBoolean("loudness", true),
+                j.optBoolean("autoeq", true), j.optBoolean("ddc", true), j.optBoolean("comp", true), j.optBoolean("dynBass", true), j.optBoolean("warmth", true))
         } ?: Switches()
-        return Profile(space, tone, sw)
+        return Profile(space, tone, sw, if (o.isNull("style")) null else o.optString("style").takeIf { s -> EFFECT_STYLES.any { it.id == s } })
+    }
+
+    fun ddcFromJson(o: JSONObject?): DdcData? {
+        if (o == null) return null
+        val a = o.optJSONArray("gains") ?: return null
+        if (a.length() != Grid.N) return null
+        return DdcData(o.optString("name", "DDC"), o.optInt("sr", 48000), o.optInt("sections", 0), List(a.length()) { a.optDouble(it).toFloat() })
+    }
+
+    fun autoEq(p: AutoEqProfile): JSONObject = JSONObject().put("name", p.name).put("source", p.source).put("path", p.path).put("preamp", p.preampDb.toDouble()).put("edited", p.edited)
+        .put("filters", JSONArray(p.filters.map { f -> JSONObject().put("type", f.type.name).put("fc", f.fc.toDouble()).put("gain", f.gainDb.toDouble()).put("q", f.q.toDouble()).put("on", f.enabled) }))
+
+    fun autoEq(o: JSONObject): AutoEqProfile? {
+        val a = o.optJSONArray("filters") ?: return null
+        val fl = List(a.length()) { a.getJSONObject(it) }.map { f ->
+            ParamFilter(enumOr(f.optString("type"), FilterType.PK), f.optDouble("fc", 1000.0).toFloat(), f.optDouble("gain", 0.0).toFloat(), f.optDouble("q", 1.0).toFloat(), f.optBoolean("on", true))
+        }
+        return AutoEqProfile(o.optString("name"), o.optString("source"), o.optString("path"), o.optDouble("preamp", 0.0).toFloat(), fl, o.optBoolean("edited", false))
     }
 }
 

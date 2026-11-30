@@ -121,8 +121,10 @@ object DiagJson {
     fun mapped(p: Profile): JSONObject {
         val plan = EffectPlan.build(p)
         val bands = JSONArray()
-        for (i in 0 until 10) bands.put(JSONObject().put("hz", EqMath.FREQS[i]).put("upperEdgeHz", plan.eqEdges[i]).put("userDb", p.tone.gains[i])
-            .put("bassShelfDb", EqMath.shelfDb(EqMath.FREQS[i], EqMath.bassDb(p.tone.bass))).put("appliedDb", plan.eqGains[i]))
+        val bd = plan.breakdown
+        for (i in 0 until Grid.N) bands.put(JSONObject().put("hz", Grid.CENTERS[i]).put("upperEdgeHz", plan.eqEdges[i])
+            .put("userDb", bd?.user?.get(i) ?: 0f).put("bassShelfDb", bd?.bass?.get(i) ?: 0f).put("autoEqDb", bd?.autoEq?.get(i) ?: 0f)
+            .put("targetDb", bd?.target?.get(i) ?: 0f).put("tiltDb", bd?.tilt?.get(i) ?: 0f).put("ddcDb", bd?.ddc?.get(i) ?: 0f).put("appliedDb", plan.eqGains[i]).put("postDb", plan.postGains[i]))
         val o = JSONObject()
         o.put("reverb", plan.reverb?.let { r ->
             JSONObject().put("roomMb", r.roomMb).put("roomHfMb", r.roomHfMb).put("decayMs", r.decayMs).put("decayHfRatioPermille", r.decayHfRatio)
@@ -130,9 +132,11 @@ object DiagJson {
                 .put("reverbDelayMs", r.reverbDelayMs).put("diffusionPermille", r.diffusion).put("densityPermille", r.density)
         } ?: "off")
         o.put("virtualizer", plan.virt?.let { JSONObject().put("mode", if (it.binaural) "BINAURAL" else "TRANSAURAL").put("strength", it.strength) } ?: "off")
-        o.put("eqBands", bands).put("preampDb", plan.preampDb)
-        o.put("limiter", JSONObject().put("enabled", plan.limiter).put("attackMs", Limiter.ATTACK).put("releaseMs", Limiter.RELEASE)
-            .put("ratio", Limiter.RATIO).put("thresholdDb", Limiter.THRESHOLD).put("postGainDb", Limiter.POST_GAIN))
+        o.put("eqBands", bands).put("preampDb", plan.preampDb).put("inputGainsDb", JSONArray(plan.inputGainsDb.map { it.toDouble() }))
+        o.put("limiter", JSONObject().put("enabled", plan.limiter).put("attackMs", plan.limiterCfg.attackMs).put("releaseMs", plan.limiterCfg.releaseMs)
+            .put("ratio", plan.limiterCfg.ratio).put("thresholdDb", plan.limiterCfg.thresholdDb).put("postGainDb", plan.limiterCfg.postGainDb))
+        o.put("mbc", if (!plan.mbc.on) "off" else JSONArray(plan.mbc.bands.map { m -> JSONObject().put("enabled", m.enabled).put("upperHz", m.cutoffHz).put("ratio", m.ratio).put("thresholdDb", m.thresholdDb)
+            .put("preGainDb", m.preGainDb).put("postGainDb", m.postGainDb).put("attackMs", m.attackMs).put("releaseMs", m.releaseMs) }))
         o.put("loudnessMb", plan.loudnessMb ?: "off")
         return o
     }
