@@ -62,6 +62,10 @@ object Engine {
     val currentApp = MutableStateFlow<String?>(null)
     val chainActive = MutableStateFlow(false)
     val caps = MutableStateFlow(DeviceCaps.DEFAULT)
+    /** AutoEq profiles saved per output, and the one for the current output (null on speakers or when none is saved). */
+    val autoEqSaved = MutableStateFlow<Map<String, AutoEqAssign>>(emptyMap())
+    val autoEq = MutableStateFlow<AutoEqAssign?>(null)
+    lateinit var autoEqRepo: AutoEqRepo; private set
 
     val profile: StateFlow<Profile> get() = activeProfile
     private val activeProfile = MutableStateFlow(Profile())
@@ -83,6 +87,8 @@ object Engine {
     fun init(ctx: Context) {
         app = ctx.applicationContext
         prefs = Prefs(app)
+        autoEqRepo = AutoEqRepo(app)
+        autoEqSaved.value = AutoEqStore.fromJson(prefs.autoEq)
         enabled.value = prefs.enabled
         Diag.verbose.value = prefs.verbose; Viz.forceFast = prefs.verbose
         profiles.value = prefs.loadProfiles()
@@ -94,8 +100,54 @@ object Engine {
         recomputeActive()
     }
 
-    private fun recomputeActive() { activeProfile.value = profiles.value[route.value.cls] ?: Profile() }
-    private fun plan() = EffectPlan.build(activeProfile.value, DeviceCaps.current(), route.value.cls, route.value.kind)
+    private fun recomputeActive() {
+        activeProfile.value = profiles.value[route.value.cls] ?: Profile()
+        autoEq.value = AutoEqStore.lookup(autoEqSaved.value, route.value)
+    }
+    private fun plan() = EffectPlan.build(activeProfile.value, DeviceCaps.current(), route.value.cls, route.value.kind, autoEq.value?.profile)
+
+    // ------------------------------------------------------------ AutoEq, DDC, styles
+
+    private fun saveAutoEq() { prefs.autoEq = AutoEqStore.toJson(autoEqSaved.value) }
+
+    /** Saves [p] for the current output (null forgets it) and applies it at once. Speakers have no profile. */
+    fun setAutoEq(p: AutoEqProfile?) {
+        val r = route.value
+        if (r.cls != DeviceClass.HEADPHONES) return
+        val old = AutoEqStore.lookup(autoEqSaved.value, r)
+        var m = autoEqSaved.value
+        if (old != null && old.key != r.key) m = m - old.key
+        m = if (p == null) m - r.key else m + (r.key to AutoEqAssign(r.key, r.name, p))
+        autoEqSaved.value = m; saveAutoEq(); recomputeActive()
+        ReassertLog.add("autoeq", null, null, if (p == null) "AutoEQ cleared for ${r.name}" else "AutoEQ ${p.label} for ${r.name}",
+            p?.let { "preamp ${"%.1f".format(it.preampDb)} dB, ${it.filters.count { f -> f.enabled }} filters, source ${it.source}" } ?: "")
+        requestReassert(null, "autoeq changed")
+    }
+
+    fun editAutoEq(f: (AutoEqProfile) -> AutoEqProfile) {
+        val cur = autoEq.value ?: return
+        val next = f(cur.profile)
+        if (next == cur.profile) return
+        autoEqSaved.value = autoEqSaved.value + (cur.key to cur.copy(profile = next))
+        saveAutoEq(); recomputeActive()
+        if (Diag.verbose.value) ReassertLog.add("autoeq", null, null, "AutoEQ edited", "preamp ${"%.1f".format(next.preampDb)} dB, ${next.filters.size} filters")
+        requestReassert(null, "autoeq edited")
+    }
+
+    /** Parses a .vdc file and keeps its response (on the DP band grid) in the current profile. */
+    fun importDdc(name: String, text: String): Result<DdcData> {
+        val d = DdcParser.parse(name, text) ?: return Result.failure(IllegalArgumentException("Not a usable .vdc file (no stable biquad sections found)"))
+        updateProfile { p -> p.copy(tone = p.tone.copy(ddc = d), switches = p.switches.copy(ddc = true, tone = true)) }
+        ReassertLog.add("ddc", null, null, "DDC imported: $name", "${d.sections} sections at ${d.sampleRate} Hz, peak ${"%.1f".format(d.gains.max())} dB, preamp ${"%.1f".format(d.preampDb)} dB")
+        return Result.success(d)
+    }
+
+    fun clearDdc() { updateProfile { it.copy(tone = it.tone.copy(ddc = null)) }; ReassertLog.add("ddc", null, null, "DDC cleared") }
+
+    fun applyStyle(st: EffectStyle) {
+        updateProfile { st.apply(it).copy(style = st.id) }
+        ReassertLog.add("style", null, null, "style ${st.label} (${route.value.cls.label.lowercase()})")
+    }
 
     // ------------------------------------------------------------ public control
 
@@ -134,7 +186,9 @@ object Engine {
     fun updateProfile(f: (Profile) -> Profile) {
         val cls = route.value.cls
         val old = profiles.value[cls] ?: Profile()
-        val next = f(old)
+        val f0 = f(old)
+        // any hand edit of the effects ends the style highlight; applying a style (or a switch) does not
+        val next = if (f0.style == old.style && (f0.space != old.space || f0.tone != old.tone)) f0.copy(style = null) else f0
         if (Diag.verbose.value && next != old) Diag.onChange(old, next, cls)
         profiles.value = profiles.value + (cls to next)
         prefs.saveProfile(cls, next)
@@ -195,6 +249,7 @@ object Engine {
         if (r == route.value) return
         route.value = r; recomputeActive()
         ReassertLog.add("route", null, null, "output now ${r.kind}: ${r.name}")
+        autoEq.value?.let { ReassertLog.add("autoeq", null, null, "AutoEQ switched to ${it.profile.label}", "device ${r.name}") }
         requestReassert(null, "route change")
         scope.launch { delay(NEW_SESSION_DEBOUNCE_MS); requestReassert(null, "route settled") }
         requestPoll()
@@ -667,11 +722,11 @@ object Engine {
         selfChecking = true; Viz.forceFast = true
         val results = ArrayList<SelfCheckResult>()
         try {
-            val zero = FloatArray(10)
-            val edges = EqMath.bandEdges()
+            val zero = Grid.zeros()
+            val edges = Grid.EDGES
             val binaural = route.value.cls == DeviceClass.HEADPHONES
             val full = ReverbMath.toParams(RoomPreset.CATHEDRAL.controls.copy(wet = 1f), 1f)
-            val v100 = EqMath.combined(EqMath.shapeGains(EqShape.V, 100), 10f)
+            val v100 = (Layers.userCurve(EqMath.shapeGains(EqShape.V, 100)).zip(Layers.bassShelf(10f, Layers.BASS_FREQ_DEFAULT)) { x, y -> x + y }).toFloatArray()
             val tests = listOf(
                 "Reverb" to EffectPlan(full, null, zero, edges, 0f, false, null),
                 "Virtualizer" to EffectPlan(null, VirtParams(binaural, 1000), zero, edges, 0f, false, null),

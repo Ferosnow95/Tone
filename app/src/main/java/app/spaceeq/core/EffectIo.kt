@@ -37,7 +37,7 @@ object EffectIo {
     fun createVirtualizer(session: Int) = Virtualizer(Int.MAX_VALUE, session)
 
     fun createDynamics(session: Int): DynamicsProcessing {
-        val cfg = DynamicsProcessing.Config.Builder(DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, true, 10, false, 0, false, 0, true).build()
+        val cfg = DynamicsProcessing.Config.Builder(DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, true, Grid.N, true, MbcMath.CUTOFFS.size, true, Grid.N, true).build()
         return DynamicsProcessing(Int.MAX_VALUE, session, cfg)
     }
 

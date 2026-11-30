@@ -165,38 +165,109 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         return notes
     }
 
+    private fun f1(v: Float) = "%.1f".format(v)
+
     private fun pushDp(fx: DynamicsProcessing, plan: EffectPlan, notes: MutableList<String>, force: Boolean) {
-        val sig = plan.eqGains.joinToString(",") + "|" + plan.eqEdges.joinToString(",") + "|${plan.preampDb}|${plan.limiter}|${plan.eqStageOn}"
-        if (!changed("Equalizer.dp", sig, force)) return
         runCatching {
-            fx.setInputGainAllChannelsTo(plan.preampDb)
-            val rb = runCatching { fx.getInputGainByChannelIndex(0) }.getOrNull()
-            rec("Equalizer", "inputGainDb", plan.preampDb.toString(), "0", rb?.toString() ?: "n/a", rb != null && !Diag.same(rb.toDouble(), plan.preampDb.toDouble()))
             for (ch in 0 until 2) {
-                val eq = fx.getPreEqByChannelIndex(ch)
-                eq.isEnabled = plan.eqStageOn
-                for (b in 0 until 10) { val band = eq.getBand(b); band.isEnabled = true; band.cutoffFrequency = plan.eqEdges[b]; band.gain = plan.eqGains[b] }
-                var rc = "0"
-                try { fx.setPreEqByChannelIndex(ch, eq) } catch (t: Throwable) { rc = "exception ${t.message}"; notes += "EQ ch$ch: ${t.message}" }
-                val back = runCatching { fx.getPreEqByChannelIndex(ch) }.getOrNull()
-                for (b in 0 until 10) {
-                    val bb = back?.getBand(b)
-                    val bad = bb != null && (!Diag.same(bb.gain.toDouble(), plan.eqGains[b].toDouble()) || !Diag.same(bb.cutoffFrequency.toDouble(), plan.eqEdges[b].toDouble(), 1.0))
-                    rec("Equalizer", "ch$ch.band$b", "${"%.0f".format(plan.eqEdges[b])} Hz edge, ${"%.2f".format(plan.eqGains[b])} dB", rc,
-                        bb?.let { "${"%.0f".format(it.cutoffFrequency)} Hz edge, ${"%.2f".format(it.gain)} dB, enabled=${it.isEnabled}" } ?: "n/a", bad)
-                }
-                val lim = fx.getLimiterByChannelIndex(ch)
-                lim.isEnabled = plan.limiter
-                lim.attackTime = Limiter.ATTACK; lim.releaseTime = Limiter.RELEASE; lim.ratio = Limiter.RATIO; lim.threshold = Limiter.THRESHOLD; lim.postGain = Limiter.POST_GAIN
-                var lrc = "0"
-                try { fx.setLimiterByChannelIndex(ch, lim) } catch (t: Throwable) { lrc = "exception ${t.message}"; notes += "limiter ch$ch: ${t.message}" }
-                val lb = runCatching { fx.getLimiterByChannelIndex(ch) }.getOrNull()
-                rec("Equalizer", "ch$ch.limiter", "enabled=${plan.limiter} atk ${Limiter.ATTACK} rel ${Limiter.RELEASE} ratio ${Limiter.RATIO} thr ${Limiter.THRESHOLD}", lrc,
-                    lb?.let { "enabled=${it.isEnabled} inUse=${it.isInUse} atk ${it.attackTime} rel ${it.releaseTime} ratio ${it.ratio} thr ${it.threshold}" } ?: "n/a",
-                    lb != null && (lb.isEnabled != plan.limiter || !Diag.same(lb.threshold.toDouble(), Limiter.THRESHOLD.toDouble())))
+                val g = plan.inputGainsDb[ch].coerceIn(-60f, 30f)
+                val key = "Equalizer.in$ch"
+                if (!changed(key, g.toString(), force)) continue
+                fx.setInputGainbyChannel(ch, g)
+                val rb = runCatching { fx.getInputGainByChannelIndex(ch) }.getOrNull()
+                last[key] = g.toString()
+                rec("Equalizer", "inputGainDb ch$ch", g.toString(), "0", rb?.toString() ?: "n/a", rb != null && !Diag.same(rb.toDouble(), g.toDouble()))
             }
-            last["Equalizer.dp"] = sig
+            pushEqStage(fx, true, plan.eqGains, plan.eqStageOn, notes, force)
+            pushEqStage(fx, false, plan.postGains, plan.postStageOn, notes, force)
+            pushMbc(fx, plan.mbc, notes, force)
+            pushLimiter(fx, plan, notes, force)
         }.onFailure { notes += "EQ params: ${it.message}"; rec("Equalizer", "push", "-", "exception", it.message ?: "", true) }
+    }
+
+    /**
+     * One 30-band EQ stage. The first write (and any stage enable change) writes cutoffs, enables and gains for every band;
+     * afterwards only bands whose gain changed are written, which keeps a slider drag cheap.
+     */
+    private fun pushEqStage(fx: DynamicsProcessing, pre: Boolean, gains: FloatArray, on: Boolean, notes: MutableList<String>, force: Boolean) {
+        val w = if (pre) "pre" else "post"
+        val label = if (pre) "preEq" else "postEq"
+        fun getEq(ch: Int) = if (pre) fx.getPreEqByChannelIndex(ch) else fx.getPostEqByChannelIndex(ch)
+        fun setEq(ch: Int, e: DynamicsProcessing.Eq) = if (pre) fx.setPreEqByChannelIndex(ch, e) else fx.setPostEqByChannelIndex(ch, e)
+        fun getBand(ch: Int, b: Int) = if (pre) fx.getPreEqBandByChannelIndex(ch, b) else fx.getPostEqBandByChannelIndex(ch, b)
+        fun setBand(ch: Int, b: Int, e: DynamicsProcessing.EqBand) = if (pre) fx.setPreEqBandByChannelIndex(ch, b, e) else fx.setPostEqBandByChannelIndex(ch, b, e)
+        val n = Grid.N
+        val full = changed("Equalizer.$w.stage", on.toString(), force) || last["Equalizer.$w.init"] == null
+        val dirty = (0 until n).filter { changed("Equalizer.$w.b$it", gains[it].toString(), force) }
+        if (!full && (dirty.isEmpty() || !on)) return
+        var rc = "0"
+        try {
+            if (full) {
+                for (ch in 0 until 2) {
+                    val eq = getEq(ch)
+                    eq.isEnabled = on
+                    for (b in 0 until n) { val band = eq.getBand(b); band.isEnabled = true; band.cutoffFrequency = Grid.EDGES[b]; band.gain = gains[b] }
+                    setEq(ch, eq)
+                }
+                last["Equalizer.$w.init"] = "1"; last["Equalizer.$w.stage"] = on.toString()
+                for (b in 0 until n) last["Equalizer.$w.b$b"] = gains[b].toString()
+            } else {
+                for (b in dirty) {
+                    for (ch in 0 until 2) { val band = getBand(ch, b); band.gain = gains[b]; setBand(ch, b, band) }
+                    last["Equalizer.$w.b$b"] = gains[b].toString()
+                }
+            }
+        } catch (t: Throwable) { rc = "exception ${t.message}"; notes += "$label: ${t.message}"; last.remove("Equalizer.$w.init") }
+        val back = runCatching { getEq(0) }.getOrNull()
+        var bad = 0
+        if (back != null) for (b in 0 until n) { val bb = back.getBand(b); if (!Diag.same(bb.gain.toDouble(), gains[b].toDouble())) bad++ }
+        val pk = gains.indices.maxByOrNull { gains[it] } ?: 0
+        rec("Equalizer", "$label ${if (full) "all $n bands" else "${dirty.size} bands"}", "enabled=$on peak ${f1(gains[pk])} dB @ ${Grid.CENTERS[pk]} Hz, min ${f1(gains.min())} dB", rc,
+            back?.let { "enabled=${it.isEnabled} inUse=${it.isInUse} mismatches=$bad" } ?: "n/a", rc != "0" || (back != null && (bad > 0 || back.isEnabled != on)))
+    }
+
+    private fun mbcSig(m: MbcPlan) = m.on.toString() + m.bands.joinToString("|") { "${it.enabled},${it.cutoffHz},${it.attackMs},${it.releaseMs},${it.ratio},${it.thresholdDb},${it.kneeDb},${it.noiseGateDb},${it.expanderRatio},${it.preGainDb},${it.postGainDb}" }
+
+    private fun pushMbc(fx: DynamicsProcessing, m: MbcPlan, notes: MutableList<String>, force: Boolean) {
+        if (!changed("Equalizer.mbc", mbcSig(m), force)) return
+        var rc = "0"
+        try {
+            for (ch in 0 until 2) {
+                val mbc = fx.getMbcByChannelIndex(ch)
+                mbc.isEnabled = m.on
+                for ((i, bp) in m.bands.withIndex()) {
+                    if (i >= mbc.bandCount) break
+                    val b = mbc.getBand(i)
+                    b.isEnabled = bp.enabled; b.cutoffFrequency = bp.cutoffHz; b.attackTime = bp.attackMs; b.releaseTime = bp.releaseMs
+                    b.ratio = bp.ratio; b.threshold = bp.thresholdDb; b.kneeWidth = bp.kneeDb; b.noiseGateThreshold = bp.noiseGateDb
+                    b.expanderRatio = bp.expanderRatio; b.preGain = bp.preGainDb; b.postGain = bp.postGainDb
+                }
+                fx.setMbcByChannelIndex(ch, mbc)
+            }
+            last["Equalizer.mbc"] = mbcSig(m)
+        } catch (t: Throwable) { rc = "exception ${t.message}"; notes += "MBC: ${t.message}" }
+        val back = runCatching { fx.getMbcByChannelIndex(0) }.getOrNull()
+        val written = m.bands.joinToString(" ") { if (it.enabled) "[${it.ratio.let { r -> f1(r) }}:1 @ ${f1(it.thresholdDb)} dB, pre ${f1(it.preGainDb)}, post ${f1(it.postGainDb)}]" else "[off]" }
+        var bad = false
+        if (back != null) m.bands.forEachIndexed { i, bp -> if (i < back.bandCount) { val bb = back.getBand(i); if (bb.isEnabled != bp.enabled || (bp.enabled && !Diag.same(bb.threshold.toDouble(), bp.thresholdDb.toDouble()))) bad = true } }
+        rec("Equalizer", "mbc ${m.bands.size} bands", "enabled=${m.on} $written", rc, back?.let { "enabled=${it.isEnabled} inUse=${it.isInUse}" } ?: "n/a", rc != "0" || bad || (back != null && back.isEnabled != m.on))
+    }
+
+    private fun pushLimiter(fx: DynamicsProcessing, plan: EffectPlan, notes: MutableList<String>, force: Boolean) {
+        val c = plan.limiterCfg
+        if (!changed("Equalizer.limiter", "${plan.limiter}/${c}", force)) return
+        for (ch in 0 until 2) {
+            val lim = fx.getLimiterByChannelIndex(ch)
+            lim.isEnabled = plan.limiter
+            lim.attackTime = c.attackMs; lim.releaseTime = c.releaseMs; lim.ratio = c.ratio; lim.threshold = c.thresholdDb; lim.postGain = c.postGainDb
+            var lrc = "0"
+            try { fx.setLimiterByChannelIndex(ch, lim) } catch (t: Throwable) { lrc = "exception ${t.message}"; notes += "limiter ch$ch: ${t.message}" }
+            val lb = runCatching { fx.getLimiterByChannelIndex(ch) }.getOrNull()
+            rec("Equalizer", "ch$ch.limiter", "enabled=${plan.limiter} atk ${c.attackMs} rel ${c.releaseMs} ratio ${c.ratio} thr ${c.thresholdDb}", lrc,
+                lb?.let { "enabled=${it.isEnabled} inUse=${it.isInUse} atk ${it.attackTime} rel ${it.releaseTime} ratio ${it.ratio} thr ${it.threshold}" } ?: "n/a",
+                lb != null && (lb.isEnabled != plan.limiter || !Diag.same(lb.threshold.toDouble(), c.thresholdDb.toDouble())))
+        }
+        last["Equalizer.limiter"] = "${plan.limiter}/${c}"
     }
 
     /** Releases one slot's effect and creates it again; returns (old id, new id). The caller pushes the plan afterwards. */
@@ -234,7 +305,7 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
     fun dpConfig(fx: DynamicsProcessing): org.json.JSONObject {
         val root = org.json.JSONObject()
         val n = runCatching { fx.channelCount }.getOrDefault(-1)
-        root.put("channelCount", n).put("variant", "FAVOR_FREQUENCY_RESOLUTION").put("requestedPreEqBands", 10).put("requestedMbcInUse", false).put("requestedPostEqInUse", false).put("requestedLimiterInUse", true)
+        root.put("channelCount", n).put("variant", "FAVOR_FREQUENCY_RESOLUTION").put("requestedPreEqBands", Grid.N).put("requestedMbcBands", MbcMath.CUTOFFS.size).put("requestedPostEqBands", Grid.N).put("requestedLimiterInUse", true)
         val chs = org.json.JSONArray()
         for (ch in 0 until maxOf(n, 0)) {
             val c = org.json.JSONObject().put("channel", ch)
