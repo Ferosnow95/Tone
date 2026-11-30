@@ -40,7 +40,7 @@ On the first effect creation per device the app probes each reverb parameter (wr
 
 Virtualizer modes follow the output by default (Auto: headphones, Bluetooth and wired are binaural, the speaker is transaural). A mode the device refuses is remembered per output and the effect falls back to its own automatic mode.
 
-## 0.2.0
+## 0.2.0 / 0.2.1
 
 All of it runs inside the existing per-session DynamicsProcessing; nothing new is attached to a session.
 
@@ -49,7 +49,7 @@ All of it runs inside the existing per-session DynamicsProcessing; nothing new i
 - **Bass tuner and balance.** Low-shelf corner frequency (40 to 250 Hz) with the bass amount; left/right balance through the per-channel input gain.
 - **Effect styles.** Depth surround, Club, Live stage and Intimate: one tap sets the room, virtualizer and a few tone settings. Editing any of them clears the highlight.
 - **Dynamics.** Four-band compressor with a Night mode (strong compression, makeup gain, tighter limiter, noise gate), dynamic bass (a low-band lift that is compressed away towards full scale), analog warmth (low-mid lift and slight high-shelf rolloff in the post-EQ, plus a soft compressor on the mid bands).
-- **ViPER DDC import.** Pick a `.vdc` file; its biquad cascade is evaluated on the equaliser band grid. This keeps magnitude only, so narrow notches and phase are approximated.
+- **ViPER DDC library.** A searchable picker (like AutoEQ) lists about 490 community `.vdc` files from jadilson12/Viper4Android-presets and programminghoch10/ViPER4AndroidRepackaged. The list is bundled with the app (Refresh re-reads it with one GitHub tree call per collection); a file is downloaded once when chosen and cached. The choice is remembered per headphone output like AutoEQ. "Import file" still loads a `.vdc` from storage. The biquad cascade is evaluated on the equaliser band grid, which keeps magnitude only, so narrow notches and phase are approximated. Coefficients are read as 1 - a1 z^-1 - a2 z^-2, checked against all 940 files in those collections.
 - **Layout.** On the unfolded screen (window width 600 dp or more) the dial stays on the left and Space, Tone or Pipeline fills the right.
 - **Font.** Google Sans Flex (SIL OFL 1.1, `licenses/GoogleSansFlex-OFL.txt`), bundled as a variable font.
 

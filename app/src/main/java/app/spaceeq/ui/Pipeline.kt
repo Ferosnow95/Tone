@@ -64,11 +64,12 @@ fun PipelineScreen(chip: String?) {
     val enabled by Engine.enabled.collectAsState()
     val s = profile.space; val t = profile.tone
     val auto by Engine.autoEq.collectAsState()
+    val ddcNow by Engine.ddc.collectAsState()
     val on = enabled
     val toneOn = profile.switches.tone
     val stages = listOf(
         "AutoEQ" to (on && auto != null && profile.isEffective(Toggle.AUTOEQ)),
-        "DDC" to (on && t.ddc != null && profile.isEffective(Toggle.DDC)),
+        "DDC" to (on && ddcNow != null && profile.isEffective(Toggle.DDC)),
         "TargetCurve" to (on && toneOn && (t.target != app.spaceeq.core.TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f)),
         "EQ" to (on && profile.isEffective(Toggle.EQ)),
         "Bass" to (on && profile.isEffective(Toggle.BASS) && t.bass > 0),

@@ -66,6 +66,10 @@ object Engine {
     val autoEqSaved = MutableStateFlow<Map<String, AutoEqAssign>>(emptyMap())
     val autoEq = MutableStateFlow<AutoEqAssign?>(null)
     lateinit var autoEqRepo: AutoEqRepo; private set
+    lateinit var ddcRepo: DdcRepo; private set
+    val ddcSaved = MutableStateFlow<Map<String, DdcAssign>>(emptyMap())
+    /** The DDC in effect: the one saved for this headphone output, else the one in the profile. */
+    val ddc = MutableStateFlow<DdcData?>(null)
 
     val profile: StateFlow<Profile> get() = activeProfile
     private val activeProfile = MutableStateFlow(Profile())
@@ -87,7 +91,8 @@ object Engine {
     fun init(ctx: Context) {
         app = ctx.applicationContext
         prefs = Prefs(app)
-        autoEqRepo = AutoEqRepo(app)
+        autoEqRepo = AutoEqRepo(app); ddcRepo = DdcRepo(app)
+        ddcSaved.value = DdcStore.fromJson(prefs.ddcDevices)
         autoEqSaved.value = AutoEqStore.fromJson(prefs.autoEq)
         enabled.value = prefs.enabled
         Diag.verbose.value = prefs.verbose; Viz.forceFast = prefs.verbose
@@ -103,8 +108,9 @@ object Engine {
     private fun recomputeActive() {
         activeProfile.value = profiles.value[route.value.cls] ?: Profile()
         autoEq.value = AutoEqStore.lookup(autoEqSaved.value, route.value)
+        ddc.value = DdcStore.lookup(ddcSaved.value, route.value)?.data ?: activeProfile.value.tone.ddc
     }
-    private fun plan() = EffectPlan.build(activeProfile.value, DeviceCaps.current(), route.value.cls, route.value.kind, autoEq.value?.profile)
+    private fun plan() = EffectPlan.build(activeProfile.value, DeviceCaps.current(), route.value.cls, route.value.kind, autoEq.value?.profile, ddc.value)
 
     // ------------------------------------------------------------ AutoEq, DDC, styles
 
@@ -134,15 +140,29 @@ object Engine {
         requestReassert(null, "autoeq edited")
     }
 
-    /** Parses a .vdc file and keeps its response (on the DP band grid) in the current profile. */
-    fun importDdc(name: String, text: String): Result<DdcData> {
-        val d = DdcParser.parse(name, text) ?: return Result.failure(IllegalArgumentException("Not a usable .vdc file (no stable biquad sections found)"))
-        updateProfile { p -> p.copy(tone = p.tone.copy(ddc = d), switches = p.switches.copy(ddc = true, tone = true)) }
-        ReassertLog.add("ddc", null, null, "DDC imported: $name", "${d.sections} sections at ${d.sampleRate} Hz, peak ${"%.1f".format(d.gains.max())} dB, preamp ${"%.1f".format(d.preampDb)} dB")
-        return Result.success(d)
+    /** Keeps a DDC for the current headphone output (restored when it reconnects), or in the profile on other outputs. */
+    fun setDdc(d: DdcData) {
+        val r = route.value
+        if (r.cls == DeviceClass.HEADPHONES) {
+            ddcSaved.value = ddcSaved.value + (r.key to DdcAssign(r.key, r.name, d)); prefs.ddcDevices = DdcStore.toJson(ddcSaved.value)
+            updateProfile { p -> p.copy(switches = p.switches.copy(ddc = true, tone = true)) }
+        } else updateProfile { p -> p.copy(tone = p.tone.copy(ddc = d), switches = p.switches.copy(ddc = true, tone = true)) }
+        recomputeActive(); requestReassert(null, "ddc changed")
+        ReassertLog.add("ddc", null, null, "DDC ${d.name} for ${r.name}", "${d.sections} sections at ${d.sampleRate} Hz, peak ${"%.1f".format(d.gains.max())} dB, preamp ${"%.1f".format(d.preampDb)} dB")
     }
 
-    fun clearDdc() { updateProfile { it.copy(tone = it.tone.copy(ddc = null)) }; ReassertLog.add("ddc", null, null, "DDC cleared") }
+    /** Parses a .vdc file and applies it. */
+    fun importDdc(name: String, text: String): Result<DdcData> {
+        val d = DdcParser.parse(name.removeSuffix(".vdc"), text) ?: return Result.failure(IllegalArgumentException("Not a usable .vdc file (no biquad sections found)"))
+        setDdc(d); return Result.success(d)
+    }
+
+    fun clearDdc() {
+        val r = route.value
+        DdcStore.lookup(ddcSaved.value, r)?.let { ddcSaved.value = ddcSaved.value - it.key; prefs.ddcDevices = DdcStore.toJson(ddcSaved.value) }
+        updateProfile { it.copy(tone = it.tone.copy(ddc = null)) }
+        recomputeActive(); ReassertLog.add("ddc", null, null, "DDC cleared for ${r.name}")
+    }
 
     fun applyStyle(st: EffectStyle) {
         updateProfile { st.apply(it).copy(style = st.id) }

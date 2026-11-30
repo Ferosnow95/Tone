@@ -245,4 +245,63 @@ class Dsp02Test {
         val club = EFFECT_STYLES.first { it.id == "club" }.apply(Profile())
         assertEquals(80, club.tone.bassFreq); assertTrue(club.tone.dynBass > 0)
     }
+
+    // ---- real .vdc files (jadilson12/Viper4Android-presets and programminghoch10/ViPER4AndroidRepackaged)
+
+    private fun res(n: String) = javaClass.classLoader!!.getResource("ddc/$n")!!.readText()
+
+    @Test fun realFilesUseTheFeedbackSignConvention() {
+        for (n in listOf("soundmagic_e10.vdc", "lg_hbs800.vdc", "icesound_test.vdc")) {
+            val sections = Regex("SR_48000:(.*)").find(res(n))!!.groupValues[1].split(',').map { it.trim().toDouble() }.chunked(5)
+            // read as 1 + a1 z^-1 + a2 z^-2 these would be unstable; read as 1 - a1 z^-1 - a2 z^-2 every one is stable (or on the unit circle)
+            assertTrue(n, sections.any { !Biquad.stable(it[3], it[4]) })
+            assertTrue(n, sections.all { abs(it[4]) <= 1.0 + 1e-9 && abs(it[3]) <= 1.0 - it[4] + 1e-9 })
+            val d = DdcParser.parse(n, res(n))!!
+            assertEquals(48000, d.sampleRate); assertEquals(sections.size, d.sections)
+            assertEquals(Grid.N, d.gains.size); assertTrue(n, d.gains.all { abs(it) < 30f })
+        }
+    }
+
+    @Test fun realFileResponseIsAHeadphoneCorrection() {
+        // Soundmagic E10 (3 sections): the first peaking section is a +1.5 dB-ish bass lift at about 100 to 200 Hz, so the correction is audible but modest
+        val d = DdcParser.parse("E10", res("soundmagic_e10.vdc"))!!
+        assertEquals(3, d.sections)
+        assertTrue("peak ${d.gains.max()}", d.gains.max() in 0.5f..12f)
+        val k = Regex("SR_48000:(.*)").find(res("soundmagic_e10.vdc"))!!.groupValues[1].split(',').map { it.trim().toDouble() }.chunked(5)
+            .map { doubleArrayOf(it[0], it[1], it[2], -it[3], -it[4]) }
+        val i = Grid.CENTERS.toList().indexOf(1000f)
+        assertEquals(k.sumOf { Biquad.magDb(it, 1000f, 48000.0).toDouble() }.toFloat(), d.gains[i], 0.4f)
+    }
+
+    @Test fun realFilesWithAUnitCirclePoleStillLoad() {
+        val d = DdcParser.parse("ice", res("icesound_test.vdc"))
+        assertNotNull(d); assertEquals(12, d!!.sections)
+    }
+
+    @Test fun emptyRealFileIsRejected() { assertNull(DdcParser.parse("empty", res("empty.vdc"))) }
+
+    @Test fun ddcIndexAndTreeParsing() {
+        val l = DdcIndex.parse("j|DDC/Sony MDR-7506.vdc\np|ViperVDC/LG HBS-800.vdc\nbad line\nj|DDC/readme.txt")
+        assertEquals(2, l.size); assertEquals("Sony MDR-7506", l[0].name); assertEquals("jadilson12/Viper4Android-presets", l[0].repo)
+        assertEquals("https://raw.githubusercontent.com/programminghoch10/ViPER4AndroidRepackaged/HEAD/ViperVDC/LG%20HBS-800.vdc", DdcIndex.url(l[1]))
+        assertEquals(listOf(l[1]), DdcIndex.search(l, "hbs"))
+        val json = """{"tree":[{"path":"DDC","type":"tree"},{"path":"DDC/A B.vdc","type":"blob"},{"path":"x.txt","type":"blob"}]}"""
+        assertEquals(listOf("DDC/A B.vdc"), DdcIndex.parseTree(json))
+    }
+
+    @Test fun bundledIndexParses() {
+        val f = java.io.File("src/main/assets/ddc_index.txt")
+        assertTrue(f.exists())
+        assertTrue(DdcIndex.parse(f.readText()).size > 400)
+    }
+
+    @Test fun ddcStoreRoundTripAndLookup() {
+        val d = DdcData("x", 48000, 2, List(Grid.N) { it / 10f })
+        val m = DdcStore.fromJson(DdcStore.toJson(mapOf("Bluetooth:AA" to DdcAssign("Bluetooth:AA", "Buds", d))))
+        assertEquals(d, m["Bluetooth:AA"]!!.data)
+        assertNotNull(DdcStore.lookup(m, RouteInfo(DeviceClass.HEADPHONES, "Bluetooth", "buds", "ZZ")))
+        assertNull(DdcStore.lookup(m, RouteInfo(DeviceClass.SPEAKER, "speaker", "buds")))
+        val plan = EffectPlan.build(Profile(tone = ToneConfig(bass = 0)), DeviceCaps.DEFAULT, DeviceClass.HEADPHONES, "Bluetooth", null, d)
+        assertTrue(plan.breakdown!!.ddc.max() > 2f)
+    }
 }

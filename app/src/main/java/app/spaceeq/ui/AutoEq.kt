@@ -145,3 +145,51 @@ fun AutoEqEditor(profile: AutoEqProfile, onDismiss: () -> Unit) {
         }
     }
 }
+
+/** Searchable list of community ViPER DDC files; the list ships with the app and each file is downloaded once when picked. */
+@Composable
+fun DdcPicker(onDismiss: () -> Unit) {
+    val a = LocalAccent.current
+    val scope = rememberCoroutineScope()
+    val repo = Engine.ddcRepo
+    var index by remember { mutableStateOf<List<app.spaceeq.core.DdcEntry>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var reload by remember { mutableStateOf(0) }
+    val route by Engine.route.collectAsState()
+    LaunchedEffect(reload) {
+        error = null
+        repo.index(refresh = reload > 0).onSuccess { index = it }.onFailure { error = "Could not refresh the list (${it.message}); using the saved one." ; if (index == null) repo.index().onSuccess { l -> index = l } }
+    }
+    val results = remember(index, query) { index?.let { app.spaceeq.core.DdcIndex.search(it, query) } ?: emptyList() }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().padding(12.dp).clip(RoundedCornerShape(28.dp)).background(a.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("DDC library", color = a.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text("For ${route.name}${index?.let { " · ${it.size} files" } ?: ""}", color = a.muted, fontSize = 13.sp)
+                }
+                TextButton({ reload++ }) { Text("Refresh", color = a.primary) }
+                TextButton(onDismiss) { Text("Close", color = a.primary) }
+            }
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search headphones, e.g. HD 650") })
+            busy?.let { Text("Loading $it…", color = a.primary, fontSize = 13.sp) }
+            error?.let { Text(it, color = Accents.WARNING.primary, fontSize = 13.sp) }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                items(results, key = { it.repo + it.path }) { e ->
+                    Column(Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                        if (busy != null) return@clickable
+                        busy = e.name
+                        scope.launch {
+                            repo.load(e).onSuccess { Engine.setDdc(it); busy = null; onDismiss() }.onFailure { busy = null; error = "Could not load ${e.name}: ${it.message}" }
+                        }
+                    }.padding(vertical = 8.dp, horizontal = 4.dp)) {
+                        Text(e.label, color = a.text, fontSize = 16.sp)
+                        Text(e.sub, color = a.muted, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}

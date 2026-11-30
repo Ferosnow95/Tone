@@ -14,6 +14,8 @@ class Prefs(ctx: Context) {
 
     var autoEq: String? get() = sp.getString("autoeq_devices", null); set(v) { sp.edit().putString("autoeq_devices", v).apply() }
 
+    var ddcDevices: String? get() = sp.getString("ddc_devices", null); set(v) { sp.edit().putString("ddc_devices", v).apply() }
+
     fun loadProfiles(): Map<DeviceClass, Profile> = DeviceClass.entries.associateWith { c ->
         runCatching { ProfileJson.fromJson(JSONObject(sp.getString("profile_${c.name}", null) ?: error("none"))) }
             .getOrElse { if (c == DeviceClass.SPEAKER) defaultSpeaker() else Profile() }

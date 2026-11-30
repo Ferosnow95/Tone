@@ -306,7 +306,7 @@ data class EffectPlan(
     companion object {
         fun build(
             p: Profile, caps: DeviceCaps = DeviceCaps.current(), cls: DeviceClass = DeviceClass.HEADPHONES, routeKey: String = "",
-            autoEq: AutoEqProfile? = null,
+            autoEq: AutoEqProfile? = null, ddc: DdcData? = null,
         ): EffectPlan {
             val sw = p.switches; val t = p.tone
             val amount = p.space.amount / 100f
@@ -314,7 +314,7 @@ data class EffectPlan(
             val virt = VirtMath.toParams(p.space.virtMode, p.space.virtStrength, amount, caps, cls, routeKey).takeIf { sw.virtOn }
             val night = sw.compOn && t.night
             val limiter = sw.tone && (t.limiter || night)
-            val b = EqLayers.compute(p, autoEq.takeIf { cls == DeviceClass.HEADPHONES }, caps)
+            val b = EqLayers.compute(p, autoEq.takeIf { cls == DeviceClass.HEADPHONES }, caps, ddc)
             val loud = t.loudness.takeIf { sw.loudnessOn && it > 0 }?.let { EqMath.loudnessMb(it).coerceIn(maxOf(0, caps.loudMinMb), caps.loudMaxMb) }
 
             val dynBassDb = if (sw.dynBassOn && t.dynBass > 0) t.dynBass / 100f * MbcMath.MAX_DYN_BASS_DB else 0f
@@ -325,7 +325,7 @@ data class EffectPlan(
             val post = Biquad.toGrid(Layers.warmth(warm)).let { g -> FloatArray(Grid.N) { g[it].coerceIn(lo, hi) } }
 
             val autoOn = autoEq != null && cls == DeviceClass.HEADPHONES && sw.autoEqOn
-            val layersOn = autoOn || (t.ddc != null && sw.ddcOn) || (sw.tone && (t.target != TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f))
+            val layersOn = autoOn || ((ddc ?: t.ddc) != null && sw.ddcOn) || (sw.tone && (t.target != TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f))
             val eqStage = sw.eqOn || (sw.bassOn && t.bass > 0) || layersOn
             val bal = if (sw.tone) Balance.gains(t.balance) else floatArrayOf(0f, 0f)
             val inGains = floatArrayOf(b.preampDb + bal[0], b.preampDb + bal[1])

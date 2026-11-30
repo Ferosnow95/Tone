@@ -81,7 +81,7 @@ object Biquad {
     fun magDb(fl: ParamFilter, f: Float): Float = magDb(coeffs(fl.type, fl.fc, fl.gainDb, fl.q), f)
 
     /** Poles inside the unit circle for 1 + a1 z^-1 + a2 z^-2. */
-    fun stable(a1: Double, a2: Double) = abs(a2) < 1.0 && abs(a1) < 1.0 + a2
+    fun stable(a1: Double, a2: Double) = abs(a2) < 1.0 + 1e-6 && abs(a1) < 1.0 + a2 + 1e-6
 
     /** Sum of the filters (dB) averaged inside each grid band. */
     fun toGrid(filters: List<ParamFilter>): FloatArray {
@@ -261,7 +261,7 @@ class EqBreakdown(
 object EqLayers {
     const val MIN_DB = -24f; const val MAX_DB = 15f
 
-    fun compute(p: Profile, auto: AutoEqProfile?, caps: DeviceCaps = DeviceCaps.current()): EqBreakdown {
+    fun compute(p: Profile, auto: AutoEqProfile?, caps: DeviceCaps = DeviceCaps.current(), ddcOverride: DdcData? = null): EqBreakdown {
         val sw = p.switches; val t = p.tone
         val user = if (sw.eqOn) Layers.userCurve(t.gains) else Grid.zeros()
         val bass = if (sw.bassOn) Layers.bassShelf(EqMath.bassDb(t.bass), t.bassFreq) else Grid.zeros()
@@ -269,7 +269,7 @@ object EqLayers {
         val autoC = a?.let { Biquad.toGrid(it.filters) } ?: Grid.zeros()
         val target = if (sw.tone) Layers.target(t.target, a != null) else Grid.zeros()
         val tilt = if (sw.tone) Layers.tilt(t.bassTilt, t.trebleTilt) else Grid.zeros()
-        val ddc = t.ddc?.takeIf { sw.ddcOn && it.gains.size == Grid.N }
+        val ddc = (ddcOverride ?: t.ddc)?.takeIf { sw.ddcOn && it.gains.size == Grid.N }
         val ddcC = ddc?.gains?.toFloatArray() ?: Grid.zeros()
         return finish(user, bass, autoC, target, tilt, ddcC, a?.preampDb ?: 0f, ddc?.preampDb ?: 0f, t.limiter || (sw.compOn && t.night), caps)
     }
@@ -301,9 +301,9 @@ data class DdcData(val name: String, val sampleRate: Int, val sections: Int, val
  * as the band gains. That is an approximation: DP bands are third-octave steps, so sharp notches, group delay
  * and phase are lost, and only the magnitude survives.
  *
- * The sign of a1 and a2 differs between tools (denominator 1 + a1 z^-1 + a2 z^-2 or 1 - a1 z^-1 - a2 z^-2).
- * Whichever reading makes every section stable is used; when both do, the feedback form (second) is taken,
- * which is what ViPER-style files use.
+ * Real .vdc files use the feedback form: y[n] = b0 x[n] + b1 x[n-1] + b2 x[n-2] + a1 y[n-1] + a2 y[n-2], so the
+ * denominator is 1 - a1 z^-1 - a2 z^-2 (a1 is about +1.99 and a2 about -0.99 for a low-frequency section). The other
+ * sign reading is only used when it alone gives stable sections.
  */
 object DdcParser {
     private val SR = Regex("""^\s*SR_(\d+)\s*:\s*(.+)$""", RegexOption.IGNORE_CASE)
@@ -322,11 +322,14 @@ object DdcParser {
         val secs = List(n) { c.copyOfRange(it * 5, it * 5 + 5) }
         val stdOk = secs.all { Biquad.stable(it[3], it[4]) }
         val negOk = secs.all { Biquad.stable(-it[3], -it[4]) }
+        // Checked against the 940 files in the jadilson12 and programminghoch10 collections: 1870 of 1880 sections are stable
+        // only in the feedback form, the other 10 sit exactly on the unit circle (a2 = -1, e.g. a DC notch, accepted by the tolerance in stable()).
+        // So the feedback form is the default; the standard form is used only when it is the only stable reading.
         if (!stdOk && !negOk) return null
         val negate = negOk
         val ks = secs.map { if (negate) doubleArrayOf(it[0], it[1], it[2], -it[3], -it[4]) else it }
         val gains = Grid.bandAverage { f -> var s = 0f; for (k in ks) s += Biquad.magDb(k, f, sr.toDouble()); s }
-        if (gains.any { it.isNaN() }) return null
+        if (gains.any { it.isNaN() || abs(it) > 60f }) return null
         return DdcData(name, sr, n, gains.map { (it * 10).toInt() / 10f })
     }
 }

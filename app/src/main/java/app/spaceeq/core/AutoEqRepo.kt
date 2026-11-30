@@ -84,3 +84,97 @@ class AutoEqRepo(ctx: Context) {
         }
     }
 }
+
+/** A DDC saved for one output, same keys as [AutoEqAssign]. */
+data class DdcAssign(val key: String, val deviceName: String, val data: DdcData)
+
+object DdcStore {
+    fun toJson(m: Map<String, DdcAssign>): String {
+        val o = JSONObject()
+        for ((k, a) in m) o.put(k, JSONObject().put("device", a.deviceName).put("ddc", JSONObject().put("name", a.data.name).put("sr", a.data.sampleRate).put("sections", a.data.sections).put("gains", org.json.JSONArray(a.data.gains.map { it.toDouble() }))))
+        return o.toString()
+    }
+    fun fromJson(s: String?): Map<String, DdcAssign> {
+        if (s.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val o = JSONObject(s); val out = LinkedHashMap<String, DdcAssign>()
+            for (k in o.keys()) { val e = o.getJSONObject(k); val d = ProfileJson.ddcFromJson(e.optJSONObject("ddc")) ?: continue; out[k] = DdcAssign(k, e.optString("device"), d) }
+            out
+        }.getOrDefault(emptyMap())
+    }
+    fun lookup(m: Map<String, DdcAssign>, r: RouteInfo): DdcAssign? {
+        if (r.cls != DeviceClass.HEADPHONES) return null
+        return m[r.key] ?: m.values.firstOrNull { it.deviceName.isNotBlank() && it.deviceName.equals(r.name, ignoreCase = true) }
+    }
+}
+
+data class DdcEntry(val name: String, val repo: String, val path: String) {
+    val label get() = name
+    val sub get() = repo.substringBefore('/')
+}
+
+object DdcIndex {
+    /** Collections the files come from; the shared ViPER4Android-Presets repo only publishes them inside release zips. */
+    val REPOS = mapOf("j" to "jadilson12/Viper4Android-presets", "p" to "programminghoch10/ViPER4AndroidRepackaged")
+
+    /** Lines of "key|path/to/file.vdc" (the bundled asset), or "owner/repo|path" once refreshed. */
+    fun parse(text: String): List<DdcEntry> = text.lineSequence().mapNotNull { l ->
+        val i = l.indexOf('|'); if (i <= 0) return@mapNotNull null
+        val repo = REPOS[l.substring(0, i)] ?: l.substring(0, i).takeIf { '/' in it } ?: return@mapNotNull null
+        val path = l.substring(i + 1).trim()
+        if (!path.endsWith(".vdc", true)) return@mapNotNull null
+        DdcEntry(path.substringAfterLast('/').removeSuffix(".vdc").removeSuffix(".VDC"), repo, path)
+    }.toList()
+
+    /** Paths of every .vdc blob in a GitHub git-trees response. */
+    fun parseTree(json: String): List<String> = runCatching {
+        val a = JSONObject(json).getJSONArray("tree")
+        (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("type") == "blob" && it.optString("path").endsWith(".vdc", true) }.map { it.getString("path") }
+    }.getOrDefault(emptyList())
+
+    fun search(all: List<DdcEntry>, q: String, limit: Int = 150): List<DdcEntry> {
+        val w = q.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (w.isEmpty()) return all.sortedBy { it.name.lowercase() }.take(limit)
+        return all.filter { e -> val h = e.name.lowercase(); w.all { it in h } }.sortedBy { it.name.length }.take(limit)
+    }
+
+    fun url(e: DdcEntry) = "https://raw.githubusercontent.com/${e.repo}/HEAD/" + e.path.split('/').joinToString("/") { Pct.encode(it) }
+}
+
+/** The DDC list (bundled snapshot, refreshable with one git-trees call per collection) and on-demand file downloads, cached on disk. */
+class DdcRepo(private val ctx: Context) {
+    private val dir = File(ctx.filesDir, "ddc").also { it.mkdirs() }
+    private val indexFile = File(dir, "index.txt")
+    @Volatile private var memo: List<DdcEntry>? = null
+
+    private fun get(url: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 30_000
+        c.setRequestProperty("User-Agent", "Tone-Android")
+        try { if (c.responseCode != 200) error("HTTP ${c.responseCode}"); return c.inputStream.bufferedReader().use { it.readText() } } finally { c.disconnect() }
+    }
+
+    suspend fun index(refresh: Boolean = false): Result<List<DdcEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!refresh) memo?.let { return@runCatching it }
+            if (refresh) {
+                val lines = ArrayList<String>(); val seen = HashSet<String>()
+                for (repo in DdcIndex.REPOS.values) {
+                    for (p in DdcIndex.parseTree(get("https://api.github.com/repos/$repo/git/trees/HEAD?recursive=1"))) if (seen.add(p.substringAfterLast('/').lowercase())) lines += "$repo|$p"
+                }
+                if (lines.isEmpty()) error("no files listed")
+                indexFile.writeText(lines.joinToString("\n"))
+            }
+            val text = if (indexFile.exists()) indexFile.readText() else ctx.assets.open("ddc_index.txt").bufferedReader().use { it.readText() }
+            DdcIndex.parse(text).also { memo = it }
+        }
+    }
+
+    suspend fun load(e: DdcEntry): Result<DdcData> = withContext(Dispatchers.IO) {
+        runCatching {
+            val f = File(dir, "f_" + Integer.toHexString((e.repo + e.path).hashCode()) + ".vdc")
+            val text = if (f.exists()) f.readText() else get(DdcIndex.url(e)).also { f.writeText(it) }
+            DdcParser.parse(e.name, text) ?: error("not a usable .vdc file")
+        }
+    }
+}

@@ -63,13 +63,15 @@ fun ToneScreen(chip: String?) {
     val route by Engine.route.collectAsState()
     val auto by Engine.autoEq.collectAsState()
     val saved by Engine.autoEqSaved.collectAsState()
+    val ddcNow by Engine.ddc.collectAsState()
+    var ddcPicker by remember { mutableStateOf(false) }
     val t = profile.tone
     val sw = profile.switches
     var sel by remember { mutableIntStateOf(5) }
     var picker by remember { mutableStateOf(false) }
     var editor by remember { mutableStateOf(false) }
     var ddcMsg by remember { mutableStateOf<String?>(null) }
-    val plan = remember(profile, auto, route) { EffectPlan.build(profile, DeviceCaps.current(), route.cls, route.kind, auto?.profile) }
+    val plan = remember(profile, auto, route, ddcNow) { EffectPlan.build(profile, DeviceCaps.current(), route.cls, route.kind, auto?.profile, ddcNow) }
     fun setTone(f: (ToneConfig) -> ToneConfig) = Engine.updateProfile { p -> p.copy(tone = f(p.tone)) }
     val pickDdc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -171,11 +173,12 @@ fun ToneScreen(chip: String?) {
                 Text("Low-mid lift, a touch less top end and a soft compressor", color = a.muted, fontSize = 12.sp)
             }
             Card(Modifier.alpha(if (sw.ddcOn) 1f else .55f)) {
-                HeaderSwitch("DDC import", sw.ddc, { Engine.setToggle(Toggle.DDC, it) }, if (sw.tone) "ViPER .vdc correction files" else "Held off by the Tone switch")
-                val d = t.ddc
+                HeaderSwitch("DDC import", sw.ddc, { Engine.setToggle(Toggle.DDC, it) }, if (sw.tone) "ViPER .vdc corrections, remembered per headphones" else "Held off by the Tone switch")
+                val d = ddcNow
                 Text(if (d == null) "No file loaded" else "${d.name} · ${d.sections} sections at ${d.sampleRate / 1000f} kHz · preamp ${Fmt.db1(d.preampDb)}", color = a.text, fontSize = 14.sp)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { PresetChip(if (d == null) "Import .vdc" else "Replace", false) { pickDdc.launch(arrayOf("*/*")) } }
+                    item { PresetChip(if (d == null) "Browse DDCs" else "Change", false) { ddcPicker = true } }
+                    item { PresetChip("Import file", false) { pickDdc.launch(arrayOf("*/*")) } }
                     if (d != null) item { PresetChip("Remove", false) { Engine.clearDdc() } }
                 }
                 ddcMsg?.let { Text(it, color = a.muted, fontSize = 12.sp) }
@@ -184,6 +187,7 @@ fun ToneScreen(chip: String?) {
         })
     }
     if (picker) AutoEqPicker { picker = false }
+    if (ddcPicker) DdcPicker { ddcPicker = false }
     if (editor) auto?.profile?.let { AutoEqEditor(it) { editor = false } }
 }
 
