@@ -70,7 +70,7 @@ fun PipelineScreen(chip: String) {
         "Limit" to (enabled && profile.isEffective(Toggle.LIMITER)),
     )
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 112.dp)) {
-        ScreenHeader("Pipeline", "Where Space EQ sits in the audio path", null)
+        ScreenHeader("Pipeline", "Where Tone sits in the audio path", null)
         Panes(left = {
             Text("Playing now", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
             if (players.isEmpty()) Node("Nothing playing", "Waiting for audio", null)
@@ -78,7 +78,7 @@ fun PipelineScreen(chip: String) {
         }, right = {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(a.container).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Space EQ chain", color = a.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("Tone chain", color = a.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Text("insert · priority max", color = a.text.copy(alpha = .75f), fontSize = 12.sp)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

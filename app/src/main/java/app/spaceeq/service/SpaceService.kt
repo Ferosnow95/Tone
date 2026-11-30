@@ -46,7 +46,7 @@ class SpaceService : Service() {
     override fun onCreate() {
         super.onCreate()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CH, "Space EQ", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
+            NotificationChannel(CH, "Tone", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
         )
         promote()
         ContextCompat.registerReceiver(
@@ -98,7 +98,7 @@ class SpaceService : Service() {
         val appLabel = label(app)
         val title = when {
             conflict != null -> "Blocked by ${label(conflict.holderPkg) ?: conflict.holderPkg}"
-            !on -> "Space EQ is off"
+            !on -> "Tone is off"
             else -> listOfNotNull("${prof.space.presetLabel} · ${prof.space.amount}%", appLabel).joinToString(" · ")
         }
         val text = when {

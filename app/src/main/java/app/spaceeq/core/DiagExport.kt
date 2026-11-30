@@ -40,9 +40,9 @@ object DiagExport {
 
     suspend fun build(ctx: Context): File {
         val dir = File(ctx.cacheDir, "logs").also { it.mkdirs() }
-        dir.listFiles()?.filter { it.name.startsWith("space-eq-diagnostics") }?.forEach { it.delete() }
+        dir.listFiles()?.filter { it.name.startsWith("tone-diagnostics") }?.forEach { it.delete() }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val out = File(dir, "space-eq-diagnostics-$stamp.zip")
+        val out = File(dir, "tone-diagnostics-$stamp.zip")
         val flinger = Shell.exec("dumpsys media.audio_flinger", 30000).out
         val audio = Shell.exec("dumpsys audio", 30000).out
         val logcat = Shell.exec(logcatCmd(), 30000).out
@@ -53,7 +53,7 @@ object DiagExport {
         val summary = JSONObject().put("total", writes.size).put("mismatches", mism.size).put("mismatchList", JSONArray(mism.takeLast(200).map { it.toJson() }))
         ZipOutputStream(out.outputStream().buffered()).use { z ->
             fun put(name: String, text: String) { z.putNextEntry(ZipEntry(name)); z.write(text.toByteArray()); z.closeEntry() }
-            put("README.txt", "Space EQ diagnostics $stamp\nevents.txt: re-assert/event ring buffer\nsettings.json: UI values and the engine values they map to\neffects.json: per session and effect state\nwrite_log.json/txt: every parameter write with return code and readback (mismatches flagged)\ndp_config.json: DynamicsProcessing as applied\ncapabilities.json: probed parameter ranges and refused virtualizer modes\nregistry.json: every live effect and tap we hold (session, type, id, purpose, age)\nvisualizer.json: Visualizer state (enabled, capture size, last data)\nselfcheck.json: switch states and bypass vs maximum sweep\nverbose_trace.txt: per-change traces (when Verbose is on)\ndumpsys_*.txt, logcat.txt, device.json\n")
+            put("README.txt", "Tone diagnostics $stamp\nevents.txt: re-assert/event ring buffer\nsettings.json: UI values and the engine values they map to\neffects.json: per session and effect state\nwrite_log.json/txt: every parameter write with return code and readback (mismatches flagged)\ndp_config.json: DynamicsProcessing as applied\ncapabilities.json: probed parameter ranges and refused virtualizer modes\nregistry.json: every live effect and tap we hold (session, type, id, purpose, age)\nvisualizer.json: Visualizer state (enabled, capture size, last data)\nselfcheck.json: switch states and bypass vs maximum sweep\nverbose_trace.txt: per-change traces (when Verbose is on)\ndumpsys_*.txt, logcat.txt, device.json\n")
             put("events.txt", ReassertLog.export())
             put("verbose_trace.txt", Diag.traceLines().joinToString("\n").ifEmpty { "(verbose logging was off)" })
             put("settings.json", DiagJson.settings(Engine.profiles.value, Engine.route.value.cls).toString(2))

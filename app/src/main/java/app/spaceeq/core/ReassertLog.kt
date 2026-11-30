@@ -28,5 +28,5 @@ object ReassertLog {
 
     @Synchronized fun clear() { q.clear(); entries.value = emptyList() }
 
-    fun export(): String = "Space EQ event log\n" + entries.value.joinToString("\n") { it.line() }
+    fun export(): String = "Tone event log\n" + entries.value.joinToString("\n") { it.line() }
 }

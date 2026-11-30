@@ -1,4 +1,4 @@
-# Space EQ
+# Tone
 
 Reverb, virtualization and a 10-band EQ for all media playback on a non-rooted Android phone.
 Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
@@ -18,12 +18,12 @@ Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
 ## Build
 ```
 ./gradlew :app:testDebugUnitTest
-./gradlew :app:dist          # signed, minified release at dist/SpaceEQ-0.1.5.apk
+./gradlew :app:dist          # signed, minified release at dist/Tone-0.1.6.apk
 ```
 The signing key is `app/keystore/spaceeq.jks` (passwords in `app/build.gradle.kts`).
 
 ## First run
-1. Start Shizuku, then allow Space EQ in the setup screen.
+1. Start Shizuku, then allow Tone in the setup screen.
 2. Tap "Grant" to self-grant DUMP and microphone (used by the visualizer).
 3. Allow notifications.
 4. Optional: turn on Spotify's "Device broadcast status".

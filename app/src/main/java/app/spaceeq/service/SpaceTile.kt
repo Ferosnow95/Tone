@@ -15,7 +15,7 @@ class SpaceTile : TileService() {
         val t = qsTile ?: return
         val on = Engine.enabled.value
         t.state = if (on) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        t.label = "Space EQ"
+        t.label = "Tone"
         if (Build.VERSION.SDK_INT >= 29) t.subtitle = if (on) "On" else "Off"
         t.updateTile()
     }

@@ -69,7 +69,7 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String) {
     val processed = players.firstOrNull { it.state == PlayerState.PROCESSED }
     val conflict = conflicts.firstOrNull()
     val pillText = when {
-        !enabled -> "Space EQ is off · tap to turn on"
+        !enabled -> "Tone is off · tap to turn on"
         conflict != null -> "Blocked by ${conflict.holderPkg.substringAfterLast('.')}"
         processed != null -> "Processing · ${processed.label}"
         playing -> "On · attaching…"
@@ -124,7 +124,7 @@ private fun HomeHeader(chip: String) {
     val a = LocalAccent.current
     val st = rememberDebugState()
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text("Space EQ", color = a.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+        Text("Tone", color = a.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.combinedClickable(onLongClick = { st.menu = true }, onClick = {}))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             AppChip(chip)

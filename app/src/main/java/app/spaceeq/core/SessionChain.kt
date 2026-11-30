@@ -4,7 +4,7 @@ import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Virtualizer
 
-/** The effects Space EQ holds on one audio session. */
+/** The effects Tone holds on one audio session. */
 const val SELF_MS = 1500L
 
 class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {

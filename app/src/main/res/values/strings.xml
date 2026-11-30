@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Space EQ</string>
-    <string name="tile_label">Space EQ</string>
+    <string name="app_name">Tone</string>
+    <string name="tile_label">Tone</string>
     <string name="fgs_subtype">Applies reverb, virtualization and equalizer effects to media playback sessions</string>
 </resources>

@@ -51,11 +51,11 @@ fun SetupScreen(requestNotifications: () -> Unit, onDone: () -> Unit) {
     val notifOk = Perms.has(ctx, "android.permission.POST_NOTIFICATIONS")
 
     Column(Modifier.fillMaxSize().background(a.bg).statusBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Set up Space EQ", color = a.text, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+        Text("Set up Tone", color = a.text, fontSize = 32.sp, fontWeight = FontWeight.Bold)
         Text("Four quick steps. Shizuku lets the app read the audio state and grant itself permissions.", color = a.muted, fontSize = 14.sp)
         Step("1  Shizuku permission", when (shizuku) {
             ShizukuState.READY -> "Connected"
-            ShizukuState.NO_PERMISSION, ShizukuState.BINDING -> "Shizuku is running. Allow Space EQ to use it."
+            ShizukuState.NO_PERMISSION, ShizukuState.BINDING -> "Shizuku is running. Allow Tone to use it."
             ShizukuState.NOT_RUNNING -> "Shizuku is not running. Start it, then come back."
         }, shizukuOk) {
             if (!shizukuOk) {
@@ -69,7 +69,7 @@ fun SetupScreen(requestNotifications: () -> Unit, onDone: () -> Unit) {
         Step("3  Notifications", "Shows the Space controls while audio is processed.", notifOk) {
             if (!notifOk) Button({ requestNotifications() }, colors = btn()) { Text("Allow notifications") }
         }
-        Step("4  Spotify: Device broadcast status", "In Spotify, open Settings, then Playback, and turn on Device broadcast status. It lets Space EQ see Spotify's audio session right away. Optional: Space EQ also finds it by polling.", null) {
+        Step("4  Spotify: Device broadcast status", "In Spotify, open Settings, then Playback, and turn on Device broadcast status. It lets Tone see Spotify's audio session right away. Optional: Tone also finds it by polling.", null) {
             OutlinedButton({ launch(ctx, "com.spotify.music") }) { Text("Open Spotify", color = a.primary) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
