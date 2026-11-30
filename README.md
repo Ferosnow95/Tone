@@ -1,6 +1,6 @@
 # Tone
 
-Reverb, virtualization and a 10-band EQ for all media playback on a non-rooted Android phone.
+Reverb, virtualization, AutoEQ headphone correction and a multiband dynamics chain for all media playback on a non-rooted Android phone.
 Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
 
 ## How it works
@@ -8,7 +8,7 @@ Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
   `dumpsys media.audio_flinger` / `dumpsys audio` through a Shizuku user service (every 2 s while something plays).
 - Per session it holds insert effects at maximum priority: EnvironmentalReverb (insert descriptor
   `c7a511a0-a3bb-11df-860e-0002a5d5c51b`, created by reflection), Virtualizer, DynamicsProcessing
-  (10-band pre-EQ with the bass shelf folded in, plus limiter) and LoudnessEnhancer.
+  (30-band third-octave pre-EQ with every EQ layer summed into it, a 4-band compressor, a 30-band post-EQ and a limiter) and LoudnessEnhancer.
 - Effects stay alive for 15 s after a session closes. Parameters and the enabled state are re-asserted within
   about 100 ms of an OPEN, a thread/track change, a route change, or a lost enable/control callback. A 3 s watchdog
   checks the dump (present, enabled, our pid holds control). Every re-assert is logged; long-press the Pipeline
@@ -18,7 +18,7 @@ Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
 ## Build
 ```
 ./gradlew :app:testDebugUnitTest
-./gradlew :app:dist          # signed, minified release at dist/Tone-0.1.6.apk
+./gradlew :app:dist          # signed, minified release at dist/Tone-0.2.0.apk
 ```
 The signing key is `app/keystore/spaceeq.jks` (passwords in `app/build.gradle.kts`).
 
@@ -39,3 +39,18 @@ value, readback and a Visualizer level before and after) and Self-check (each ef
 On the first effect creation per device the app probes each reverb parameter (write plus readback, bisecting min and max), the virtualizer strength, loudness gain and DynamicsProcessing band gain. Results are cached per device, shown in the diagnostics (capabilities.json), and every mapped value is clamped to them. Re-probe from the overflow menu. Every effect and the Tone and Space groups have their own on/off switch, stored per device profile.
 
 Virtualizer modes follow the output by default (Auto: headphones, Bluetooth and wired are binaural, the speaker is transaural). A mode the device refuses is remembered per output and the effect falls back to its own automatic mode.
+
+## 0.2.0
+
+All of it runs inside the existing per-session DynamicsProcessing; nothing new is attached to a session.
+
+- **AutoEQ.** Headphone profiles come from the AutoEq database (`ParametricEQ.txt`: preamp plus peak, low-shelf and high-shelf filters). The picker is searchable; the index and each profile are cached on the phone, so it works offline after the first download. Imported filters can be edited (preamp, type, frequency, gain, Q, add or remove). The profile is remembered per output (Bluetooth address, falling back to the device name) and switches when that output connects. It is one layer of the pre-EQ, summed with your own curve.
+- **Target curves and tilts.** Harman, Neutral and Harman + bass, plus bass tilt and treble tilt (+-6 dB). With an AutoEQ profile active a target only adds its difference to Harman, which those profiles already contain.
+- **Bass tuner and balance.** Low-shelf corner frequency (40 to 250 Hz) with the bass amount; left/right balance through the per-channel input gain.
+- **Effect styles.** Depth surround, Club, Live stage and Intimate: one tap sets the room, virtualizer and a few tone settings. Editing any of them clears the highlight.
+- **Dynamics.** Four-band compressor with a Night mode (strong compression, makeup gain, tighter limiter, noise gate), dynamic bass (a low-band lift that is compressed away towards full scale), analog warmth (low-mid lift and slight high-shelf rolloff in the post-EQ, plus a soft compressor on the mid bands).
+- **ViPER DDC import.** Pick a `.vdc` file; its biquad cascade is evaluated on the equaliser band grid. This keeps magnitude only, so narrow notches and phase are approximated.
+- **Layout.** On the unfolded screen (window width 600 dp or more) the dial stays on the left and Space, Tone or Pipeline fills the right.
+- **Font.** Google Sans Flex (SIL OFL 1.1, `licenses/GoogleSansFlex-OFL.txt`), bundled as a variable font.
+
+Every new parameter write is recorded in the event log and the diagnostics export; the Pipeline diagram shows the new stages. The app now needs the INTERNET permission, used only for the AutoEq download.

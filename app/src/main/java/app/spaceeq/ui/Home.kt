@@ -59,7 +59,7 @@ object Fmt {
 }
 
 @Composable
-fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String) {
+fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, pane: Boolean = false) {
     val a = LocalAccent.current
     val profile by Engine.profile.collectAsState()
     val enabled by Engine.enabled.collectAsState()
@@ -75,11 +75,11 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String) {
         playing -> "On · attaching…"
         else -> "On · waiting for audio"
     }
-    val title = "${profile.space.presetLabel} · ${profile.space.amount}%"
+    val title = "${profile.styleLabel ?: profile.space.presetLabel} · ${profile.space.amount}%"
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val mw = maxWidth; val mh = maxHeight
-        val wide = mw >= 600.dp
+        val wide = mw >= 600.dp && !pane
         val hero: @Composable (Modifier, Dp) -> Unit = { m, size ->
             Column(m, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 SpaceDial(size, profile.space.amount, title, enabled && processed != null, { v -> Engine.updateProfile { p -> p.copy(space = p.space.copy(amount = v)) } })
@@ -96,7 +96,7 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String) {
                         PresetChip(p.label, profile.space.presetId == p.id) { Engine.updateProfile { it.copy(space = it.space.withPreset(p)) } }
                     }
                 }
-                Tiles(profile, Modifier.weight(1f).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (wide) 100.dp else 102.dp), onOpen)
+                Tiles(profile, Modifier.weight(1f).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (wide || pane) 100.dp else 102.dp), onOpen, pane)
             }
         }
         if (wide) {
@@ -146,22 +146,24 @@ private fun Pill(text: String, on: Boolean, warn: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun Tiles(p: Profile, modifier: Modifier, onOpen: (Int) -> Unit) {
+private fun Tiles(p: Profile, modifier: Modifier, onOpen: (Int) -> Unit, stacked: Boolean = false) {
     val s = p.space
     val rp = ReverbMath.toParams(s.controls, s.amount / 100f)
     val virtName = when (s.virtMode) { VirtMode.AUTO -> if (Engine.route.value.cls == app.spaceeq.core.DeviceClass.HEADPHONES) "Binaural" else "Transaural"; VirtMode.HEADPHONES -> "Binaural"; VirtMode.SPEAKER -> "Transaural"; VirtMode.OFF -> "Off" }
     val maxG = p.tone.gains.max()
     val rOn = p.isEffective(Toggle.REVERB); val vOn = p.isEffective(Toggle.VIRTUALIZER); val eOn = p.isEffective(Toggle.EQ)
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Tile("Reverb", s.room.label, if (rOn) "${Fmt.sec(rp.decayMs)} · wet ${Fmt.db(rp.reverbMb / 100f)}" else "Off", rOn, Modifier.weight(1f).fillMaxHeight(), { onOpen(1) }, { Engine.setToggle(Toggle.REVERB, !p.switches.reverb) }) { ReverbArt(s.controls.decay, s.controls.wet * s.amount / 100f) }
-        Tile("Virtualizer", virtName, if (!vOn) "Off" else if (s.virtMode == VirtMode.OFF) "Off" else "Strength ${Fmt.pct(s.virtStrength)}", vOn, Modifier.weight(1f).fillMaxHeight(), { onOpen(1) }, { Engine.setToggle(Toggle.VIRTUALIZER, !p.switches.virtualizer) }) { VirtArt(if (s.virtMode == VirtMode.OFF) 0f else s.virtStrength) }
-        Tile("EQ", EqMath.shapeName(p.tone), if (eOn) "${Fmt.db(maxG)} · bass ${Fmt.db(EqMath.bassDb(p.tone.bass))}" else "Off", eOn, Modifier.weight(1f).fillMaxHeight(), { onOpen(2) }, { Engine.setToggle(Toggle.EQ, !p.switches.eq) }) { EqArt(p.tone.gains) }
-    }
+    val tiles: List<@Composable (Modifier) -> Unit> = listOf(
+        { m -> Tile("Reverb", s.room.label, if (rOn) "${Fmt.sec(rp.decayMs)} · wet ${Fmt.db(rp.reverbMb / 100f)}" else "Off", rOn, m, { onOpen(1) }, { Engine.setToggle(Toggle.REVERB, !p.switches.reverb) }, !stacked) { ReverbArt(s.controls.decay, s.controls.wet * s.amount / 100f) } },
+        { m -> Tile("Virtualizer", virtName, if (!vOn) "Off" else if (s.virtMode == VirtMode.OFF) "Off" else "Strength ${Fmt.pct(s.virtStrength)}", vOn, m, { onOpen(1) }, { Engine.setToggle(Toggle.VIRTUALIZER, !p.switches.virtualizer) }, !stacked) { VirtArt(if (s.virtMode == VirtMode.OFF) 0f else s.virtStrength) } },
+        { m -> Tile("EQ", EqMath.shapeName(p.tone), if (eOn) "${Fmt.db(maxG)} · bass ${Fmt.db(EqMath.bassDb(p.tone.bass))}" else "Off", eOn, m, { onOpen(2) }, { Engine.setToggle(Toggle.EQ, !p.switches.eq) }, !stacked) { EqArt(p.tone.gains) } },
+    )
+    if (stacked) Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) { tiles.forEach { it(Modifier.weight(1f).fillMaxWidth()) } }
+    else Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) { tiles.forEach { it(Modifier.weight(1f).fillMaxHeight()) } }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Tile(label: String, name: String, detail: String, on: Boolean, modifier: Modifier, onClick: () -> Unit, onLong: () -> Unit, art: @Composable (Modifier) -> Unit) {
+private fun Tile(label: String, name: String, detail: String, on: Boolean, modifier: Modifier, onClick: () -> Unit, onLong: () -> Unit, showArt: Boolean, art: @Composable (Modifier) -> Unit) {
     val a = LocalAccent.current
     Column(
         modifier.clip(RoundedCornerShape(28.dp)).background(a.surface)
@@ -169,8 +171,7 @@ private fun Tile(label: String, name: String, detail: String, on: Boolean, modif
             .padding(horizontal = 14.dp, vertical = 16.dp).alpha(if (on) 1f else .42f),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        art(Modifier.fillMaxWidth().height(56.dp))
-        Spacer(Modifier.weight(1f))
+        if (showArt) { art(Modifier.fillMaxWidth().height(56.dp)); Spacer(Modifier.weight(1f)) }
         Text(label, color = a.muted, fontSize = 13.sp)
         Text(name, color = a.text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
         Text(detail, color = a.muted, fontSize = 12.sp)

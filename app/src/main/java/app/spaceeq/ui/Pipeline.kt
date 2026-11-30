@@ -55,7 +55,7 @@ import app.spaceeq.core.Toggle
 import java.io.File
 
 @Composable
-fun PipelineScreen(chip: String) {
+fun PipelineScreen(chip: String?) {
     val a = LocalAccent.current
     val players by Engine.players.collectAsState()
     val profile by Engine.profile.collectAsState()
@@ -63,11 +63,24 @@ fun PipelineScreen(chip: String) {
     val sam by Engine.samsung.collectAsState()
     val enabled by Engine.enabled.collectAsState()
     val s = profile.space; val t = profile.tone
+    val auto by Engine.autoEq.collectAsState()
+    val on = enabled
+    val toneOn = profile.switches.tone
     val stages = listOf(
-        "EQ" to (enabled && profile.isEffective(Toggle.EQ)), "Bass" to (enabled && profile.isEffective(Toggle.BASS) && t.bass > 0),
-        "Reverb" to (enabled && profile.isEffective(Toggle.REVERB) && s.amount > 0 && s.controls.wet > 0f),
-        "Virtual" to (enabled && profile.isEffective(Toggle.VIRTUALIZER) && s.virtMode != app.spaceeq.core.VirtMode.OFF && s.virtStrength * s.amount > 0f),
-        "Limit" to (enabled && profile.isEffective(Toggle.LIMITER)),
+        "AutoEQ" to (on && auto != null && profile.isEffective(Toggle.AUTOEQ)),
+        "DDC" to (on && t.ddc != null && profile.isEffective(Toggle.DDC)),
+        "TargetCurve" to (on && toneOn && (t.target != app.spaceeq.core.TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f)),
+        "EQ" to (on && profile.isEffective(Toggle.EQ)),
+        "Bass" to (on && profile.isEffective(Toggle.BASS) && t.bass > 0),
+        "Balance" to (on && toneOn && t.balance != 0),
+        "Dynamics" to (on && profile.isEffective(Toggle.COMP) && (t.dynamics > 0 || t.night)),
+        "Night" to (on && profile.isEffective(Toggle.COMP) && t.night),
+        "Dyn bass" to (on && profile.isEffective(Toggle.DYNBASS) && t.dynBass > 0),
+        "Warmth" to (on && profile.isEffective(Toggle.WARMTH) && t.warmth > 0),
+        "Limit" to (on && (profile.isEffective(Toggle.LIMITER) || (profile.isEffective(Toggle.COMP) && t.night))),
+        "Reverb" to (on && profile.isEffective(Toggle.REVERB) && s.amount > 0 && s.controls.wet > 0f),
+        "Virtual" to (on && profile.isEffective(Toggle.VIRTUALIZER) && s.virtMode != app.spaceeq.core.VirtMode.OFF && s.virtStrength * s.amount > 0f),
+        "Loud" to (on && profile.isEffective(Toggle.LOUDNESS) && t.loudness > 0),
     )
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 112.dp)) {
         ScreenHeader("Pipeline", "Where Tone sits in the audio path", null)
@@ -81,13 +94,17 @@ fun PipelineScreen(chip: String) {
                     Text("Tone chain", color = a.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Text("insert · priority max", color = a.text.copy(alpha = .75f), fontSize = 12.sp)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    stages.forEach { (n, on) ->
-                        Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if (on) a.primary else a.bg.copy(alpha = .45f)).padding(vertical = 10.dp, horizontal = 2.dp), contentAlignment = Alignment.Center) {
-                            Text(n, color = if (on) a.onPrimary else a.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                stages.chunked(4).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { (n, st) ->
+                            Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if (st) a.primary else a.bg.copy(alpha = .45f)).padding(vertical = 10.dp, horizontal = 2.dp), contentAlignment = Alignment.Center) {
+                                Text(n, color = if (st) a.onPrimary else a.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
                         }
+                        repeat(4 - row.size) { Box(Modifier.weight(1f)) }
                     }
                 }
+                Text("Order: EQ layers (AutoEQ, DDC, target, EQ, bass) in pre-EQ, then compressor bands (dynamics, night, dynamic bass), warmth in post-EQ, limiter.", color = a.text.copy(alpha = .75f), fontSize = 11.sp)
             }
             Connector()
             Node("Samsung processing", listOf(

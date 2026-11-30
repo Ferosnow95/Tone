@@ -64,7 +64,7 @@ fun Panes(left: @Composable () -> Unit, right: @Composable () -> Unit) {
 }
 
 @Composable
-fun SpaceScreen(chip: String) {
+fun SpaceScreen(chip: String?) {
     val a = LocalAccent.current
     val profile by Engine.profile.collectAsState()
     val route by Engine.route.collectAsState()
@@ -80,6 +80,13 @@ fun SpaceScreen(chip: String) {
         ScreenHeader("Space", "Room and stage around your music", chip)
         Panes(left = {
             Card { HeaderSwitch("Space effects", sw.space, { Engine.setToggle(Toggle.SPACE, it) }, "Master switch for reverb and virtualizer") }
+            Card {
+                H2("Styles")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(app.spaceeq.core.EFFECT_STYLES) { st -> PresetChip(st.label, profile.style == st.id) { Engine.applyStyle(st) } }
+                }
+                Text(app.spaceeq.core.EFFECT_STYLES.firstOrNull { it.id == profile.style }?.blurb ?: "One tap sets the room, the virtualizer and a few tone settings together", color = a.muted, fontSize = 13.sp)
+            }
             Card {
                 H2("Space amount")
                 LabeledSlider("Amount", s.amount / 100f, "${s.amount}%", { v -> Engine.updateProfile { p -> p.copy(space = p.space.copy(amount = (v * 100).roundToInt())) } })

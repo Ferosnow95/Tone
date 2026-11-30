@@ -19,7 +19,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
+import androidx.compose.material3.windowsizeclass.WindowHeightSizeClass
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -57,6 +65,15 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 
+/** True on the unfolded inner screen: window width in the Medium size class or wider (600 dp and up). */
+@OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
+@Composable
+private fun isTwoPane(): Boolean {
+    val act = LocalContext.current as? android.app.Activity ?: return false
+    val sc = calculateWindowSizeClass(act)
+    return sc.widthSizeClass != WindowWidthSizeClass.Compact && sc.heightSizeClass != WindowHeightSizeClass.Compact
+}
+
 private val TABS = listOf("Home" to Icons24.HOME, "Space" to Icons24.SPACE, "Tone" to Icons24.TONE, "Pipeline" to Icons24.PIPELINE)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -82,15 +99,25 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
     val label = players.firstOrNull { it.pkg == app }?.label
     val chip = "${if (enabled) label ?: "Idle" else "Off"} · ${route.name}"
 
-    MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive()) {
-        CompositionLocalProvider(LocalAccent provides a) {
+    val wide = isTwoPane()
+    MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), typography = remember { toneTypography() }) {
+        CompositionLocalProvider(LocalAccent provides a, LocalTextStyle provides LocalTextStyle.current.merge(TextStyle(fontFamily = GoogleSansFlex))) {
             if (setup) {
                 SetupScreen(requestNotifications) { Engine.prefs.setupDone = true; setup = false }
             } else {
                 val layer = rememberGraphicsLayer()
                 Box(Modifier.fillMaxSize().background(a.bg)) {
                     Box(Modifier.fillMaxSize().drawWithContent { layer.record { this@drawWithContent.drawContent() }; drawLayer(layer) }.statusBarsPadding()) {
-                        Crossfade(tab, label = "tab") { t ->
+                        if (wide) {
+                            // unfolded: the dial stays on the left, the active screen (Space, Tone or Pipeline) fills the right
+                            val right = if (tab == 0) 2 else tab
+                            Row(Modifier.fillMaxSize()) {
+                                Box(Modifier.weight(.42f).fillMaxHeight()) { HomeScreen({ tab = it }, chip, pane = true) }
+                                Box(Modifier.weight(.58f).fillMaxHeight()) {
+                                    Crossfade(right, label = "pane") { t -> when (t) { 1 -> SpaceScreen(null); 2 -> ToneScreen(null); else -> PipelineScreen(null) } }
+                                }
+                            }
+                        } else Crossfade(tab, label = "tab") { t ->
                             when (t) {
                                 0 -> HomeScreen({ tab = it }, chip)
                                 1 -> SpaceScreen(chip)
@@ -99,8 +126,21 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
                             }
                         }
                     }
-                    if (tab == 3) PipelineFab(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 98.dp))
-                    FloatingNav(tab, { tab = it }, layer, Modifier.align(Alignment.BottomCenter))
+                    if (wide) {
+                        val right = if (tab == 0) 2 else tab
+                        Box(Modifier.fillMaxSize()) {
+                            Row(Modifier.fillMaxSize()) {
+                                Spacer(Modifier.weight(.42f))
+                                Box(Modifier.weight(.58f).fillMaxHeight()) {
+                                    if (right == 3) PipelineFab(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 98.dp))
+                                    FloatingNav(right, { tab = it }, layer, Modifier.align(Alignment.BottomCenter), listOf(1, 2, 3))
+                                }
+                            }
+                        }
+                    } else {
+                        if (tab == 3) PipelineFab(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 98.dp))
+                        FloatingNav(tab, { tab = it }, layer, Modifier.align(Alignment.BottomCenter))
+                    }
                 }
             }
         }
@@ -109,7 +149,7 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
 
 /** Semi-transparent pill that blurs whatever scrolls behind it (RenderEffect blur on API 31+, a plain scrim before that). */
 @Composable
-private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, backdrop: GraphicsLayer, modifier: Modifier) {
+private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, backdrop: GraphicsLayer, modifier: Modifier, shown: List<Int> = TABS.indices.toList()) {
     val a = LocalAccent.current
     val shape = RoundedCornerShape(34.dp)
     var pos by remember { mutableStateOf(Offset.Zero) }
@@ -128,6 +168,7 @@ private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, backdrop: GraphicsLayer,
         )
         Row(Modifier.matchParentSize().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
             TABS.forEachIndexed { i, (name, icon) ->
+                if (i !in shown) return@forEachIndexed
                 val sel = i == tab
                 Column(
                     Modifier.height(52.dp).widthIn(min = 72.dp).clip(RoundedCornerShape(26.dp)).background(if (sel) Color.White.copy(alpha = .08f) else Color.Transparent)
