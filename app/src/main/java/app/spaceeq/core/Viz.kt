@@ -57,8 +57,9 @@ object Viz {
     }
 
     /** Drops and recreates the Visualizer; called when sessions or effects were recreated. */
-    fun refresh(reason: String) {
+    fun refresh(reason: String, forSession: Int? = null) {
         val s = session ?: return
+        if (forSession != null && forSession != s) return
         ReassertLog.add("viz", s, null, "visualizer re-attach", reason)
         scope.launch { restart(s) }
     }
@@ -71,9 +72,12 @@ object Viz {
             var silentRounds = 0
             while (isActive) {
                 var v: Visualizer? = null
+                var regHandle = -1L
                 val tgt = if (useGlobal) 0 else s
                 try {
                     v = Visualizer(tgt).also { it.captureSize = 1024; it.enabled = true }
+                    val vv = v
+                    regHandle = EffectRegistry.trackOther("visualizer", tgt, "visualizer for s$s") { runCatching { vv.enabled = false; vv.release() } }
                     available.value = true
                     state.value = State(s, tgt, true, v.captureSize, state.value.lastDataAt, state.value.lastSignalAt, recreates, useGlobal, null)
                     val wave = ByteArray(1024); val fft = ByteArray(1024)
@@ -102,7 +106,7 @@ object Viz {
                     available.value = false; frame.value = VizFrame()
                     state.value = state.value.copy(enabled = false, error = t.toString())
                     delay(1500); useGlobal = !useGlobal
-                } finally { runCatching { v?.enabled = false; v?.release() } }
+                } finally { if (regHandle >= 0) EffectRegistry.untrack(regHandle); runCatching { v?.enabled = false; v?.release() } }
             }
         }
     }

@@ -44,7 +44,8 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
     private fun create(slot: Slot, make: () -> AudioEffect) {
         if (slot.fx != null) return
         try {
-            val fx = make()
+            val fx = EffectRegistry.track(make(), session, "chain ${slot.name}")
+            try {
             fx.setControlStatusListener { _, granted -> if (!granted) onTrouble(this, "control lost (${slot.name})") }
             fx.setEnableStatusListener { _, enabled ->
                 val i = slots.indexOf(slot)
@@ -52,6 +53,7 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
                 if (!enabled && w && !recentlyTouched(i)) onTrouble(this, "enable lost (${slot.name})")
             }
             slot.fx = fx; slot.error = null; slot.attempts = 0
+            } catch (t: Throwable) { EffectRegistry.release(fx); throw t }
         } catch (t: Throwable) {
             slot.attempts++
             slot.error = "${t.javaClass.simpleName}: ${t.cause?.message ?: t.message}"
@@ -66,7 +68,7 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         val made = ArrayList<String>()
         for (s in slots) {
             val f = s.fx
-            if (f != null && dead(f)) { runCatching { f.release() }; s.fx = null; forget(s.name) }
+            if (f != null && dead(f)) { EffectRegistry.release(f); s.fx = null; forget(s.name) }
         }
         fun mk(s: Slot, make: () -> AudioEffect) { if (s.fx == null) { create(s, make); if (s.fx != null) { made += s.name; forget(s.name) } } }
         mk(dp) { EffectIo.createDynamics(session) }
@@ -201,7 +203,7 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
     fun recreateSlot(i: Int): Pair<Int?, Int?> {
         val s = slots[i]
         val old = s.fx?.let { runCatching { it.id }.getOrNull() }
-        s.fx?.let { runCatching { it.setEnabled(false) }; runCatching { it.release() } }
+        EffectRegistry.release(s.fx)
         s.fx = null; forget(s.name); misses[i] = 0; lastEnableRc[i] = -1
         ensure()
         val new = s.fx?.let { runCatching { it.id }.getOrNull() }
@@ -254,6 +256,29 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         return root.put("channels", chs)
     }
 
+    /** Direct check of our own handle: control, enabled state and a cheap read. Null when healthy. */
+    fun handleProblem(i: Int): String? {
+        val s = slots[i]; val fx = s.fx ?: return null
+        val ctl = runCatching { fx.hasControl() }.getOrDefault(false)
+        if (!ctl) return "no control"
+        if (wanted.getOrElse(i) { false }) {
+            if (runCatching { fx.enabled }.getOrNull() != true) return "not enabled"
+        }
+        val read = runCatching {
+            when (fx) {
+                is DynamicsProcessing -> { fx.getInputGainByChannelIndex(0); true }
+                is Virtualizer -> { fx.roundedStrength; true }
+                else -> readInt(fx, if (s === loud) 0 else 0, if (s === loud) 4 else 2) != null
+            }
+        }.getOrDefault(false)
+        return if (read) null else "read failed"
+    }
+
+    /** Slots we want running whose handle is unhealthy right now. */
+    fun unhealthy(): List<Int> = slots.indices.filter { i -> wanted.getOrElse(i) { false } && slots[i].fx != null && handleProblem(i) != null || (slots[i].fx != null && lastEnableRc[i] == -5) }
+
+    fun typeOf(i: Int): String? = slots[i].fx?.let { runCatching { it.descriptor.type.toString().lowercase() }.getOrNull() }
+
     fun hasControlAll(): Boolean = slots.filter { it.fx != null }.all { s -> runCatching { s.fx!!.hasControl() }.getOrDefault(false) }
     val anyCreated get() = slots.any { it.fx != null }
     val failed get() = slots.filter { it.fx == null && it.error != null }
@@ -262,6 +287,6 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
     val retrying get() = failed.isNotEmpty()
 
     fun release() {
-        slots.forEach { s -> s.fx?.let { runCatching { it.setEnabled(false) }; runCatching { it.release() } }; s.fx = null }
+        slots.forEach { s -> EffectRegistry.release(s.fx); s.fx = null }
     }
 }

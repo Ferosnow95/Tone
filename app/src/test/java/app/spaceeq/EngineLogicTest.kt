@@ -60,11 +60,13 @@ class EngineLogicTest {
         assertTrue(c.bg.green < .1f)
     }
 
-    @Test fun locateFindsOurEffectByPidAndTypeEvenWithAStaleId() {
+    @Test fun locateMatchesOnlyTheExactHeldIdAndFlagsOtherInstancesOfOurs() {
         val dp = real.effects.first { it.clients.any { c -> c.pid == 27040 && c.control } }
-        val byType = Verify.locate(real, 424242, dp.session!!, dp.type, 27040)
-        assertTrue(byType.present); assertEquals(dp.id, byType.matchedId); assertTrue(byType.dumpIds.contains(dp.id))
-        assertFalse(Verify.locate(real, dp.id, dp.session!!, "00000000-0000-0000-0000-000000000000", 1).let { it.present && it.weHaveControl })
+        val exact = Verify.locate(real, dp.id, dp.session!!, dp.type, 27040)
+        assertTrue(exact.present); assertEquals(dp.id, exact.matchedId)
+        val stale = Verify.locate(real, 424242, dp.session!!, dp.type, 27040)
+        assertFalse(stale.present); assertTrue(stale.dumpIds.contains(dp.id))   // another instance of ours: a leak, not healthy
+        assertTrue(Verify.locate(real, 424242, dp.session!!, "00000000-0000-0000-0000-000000000000", 1).dumpIds.isEmpty())
     }
 
     @Test fun effectBlockIsExtractedFromTheDump() {

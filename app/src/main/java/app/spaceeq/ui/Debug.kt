@@ -70,6 +70,7 @@ fun DebugMenu(st: DebugState) {
         DropdownMenuItem(text = { Text("Event log") }, onClick = { st.menu = false; st.log = true })
         DropdownMenuItem(text = { Text("Verbose logging: ${if (verbose) "on" else "off"}") }, onClick = { Engine.setVerbose(!verbose) })
         DropdownMenuItem(text = { Text("Re-probe device capabilities") }, onClick = { st.menu = false; Engine.reprobe() })
+        DropdownMenuItem(text = { Text("Release ALL effects (hard reset)") }, onClick = { st.menu = false; Engine.hardReset(); Toast.makeText(ctx, "Releasing everything and rebuilding", Toast.LENGTH_SHORT).show() })
         DropdownMenuItem(text = { Text("Self-check") }, onClick = { st.menu = false; st.check = true })
     }
     if (st.log) LogSheet { st.log = false }

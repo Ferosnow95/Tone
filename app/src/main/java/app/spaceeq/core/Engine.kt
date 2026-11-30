@@ -282,9 +282,23 @@ object Engine {
             val s = sess ?: broadcastSessions.entries.firstOrNull { it.value == pkg }?.key
             add(Player(pkg, uid, s, usageOk(usage), s?.let { sid -> afd?.let { FingerprintParse.forSession(it, sid) } }))
         }
-        val list = found.values.filter { it.usageOk }
+        val list = found.values.filter { it.usageOk && !skipSystem(it, cfgs) }
         if (afd != null && pollCount++ % 5 == 0) refreshSideInfo(afd, afText)
         lock.withLock { reconcile(list, afd) }
+    }
+
+    private val skipLogged = HashSet<String>()
+
+    /** System sessions (uid 1000, package "android") are only taken when they are real media playback with a track. */
+    private fun skipSystem(p: Player, cfgs: List<PlaybackCfg>): Boolean {
+        val system = p.uid < 10000 || p.pkg == "android"
+        if (!system) return false
+        val cfg = cfgs.firstOrNull { it.uid == p.uid }
+        val media = cfg != null && usageOk(cfg.usage) && p.fp != null
+        if (media) return false
+        val reason = when { cfg == null -> "system session without a media playback entry"; !usageOk(cfg.usage) -> "system session with usage ${cfg.usage}"; else -> "system session without a playing track" }
+        if (skipLogged.add("${p.pkg}|${p.session}|$reason")) ReassertLog.add("skip", p.session, p.pkg, "skipped session: $reason", "uid ${p.uid}")
+        return true
     }
 
     private suspend fun refreshSideInfo(afd: AfDump, afText: String) {
@@ -338,12 +352,13 @@ object Engine {
             val chain = SessionChain(s, t.pkg, myPid)
             chain.onTrouble = { c, reason -> onTrouble(c, reason) }
             chain.fingerprint = t.fp
-            val made = chain.ensure()
+            chains[s] = chain   // registered first so a failure below can never strand its effects
+            val made = try { chain.ensure() } catch (t: Throwable) { chain.release(); chains.remove(s); throw t }
             probeCaps(chain)
-            val notes = chain.push(plan(), force = true)
-            chains[s] = chain
+            val notes = try { chain.push(plan(), force = true) } catch (e: Throwable) { ReassertLog.add("error", s, t.pkg, "first push failed", e.toString()); emptyList() }
+            afterPush(chain)
             ReassertLog.add("create", s, t.pkg, "new session", (made + notes + chain.hardFailed.map { "${it.name}: ${it.error}" }).joinToString("; "))
-            if (made.isNotEmpty()) Viz.refresh("effects created")
+            if (made.isNotEmpty()) Viz.refresh("effects created", s)
             scheduleRetry(chain)
         }
         firstSeen.keys.retainAll(targetIds)
@@ -427,10 +442,11 @@ object Engine {
                     }
                     val made = c.ensure()
                     if ("Reverb" in made) probeCaps(c)
-                    if (made.isNotEmpty()) Viz.refresh("recreated ${made.joinToString()}")
+                    if (made.isNotEmpty()) Viz.refresh("recreated ${made.joinToString()}", c.session)
                     val force = reasons.any { it != "settings changed" }
                     val notes = c.push(plan(), force = force)
                     scheduleRetry(c)
+                    afterPush(c)
                     if (force || made.isNotEmpty() || notes.isNotEmpty())
                         ReassertLog.add("reassert", c.session, c.pkg, reasons.sorted().joinToString(" + "), (made.map { "recreated $it" } + notes).joinToString("; "))
                 }
@@ -448,43 +464,55 @@ object Engine {
         }
     }
 
+    private var watchdogTicks = 0
+    private val healing = ConcurrentHashMap.newKeySet<Int>()
+
     private suspend fun watchdogOnce() {
-        if (!Shell.ready) return
-        if (System.currentTimeMillis() - lastAfAt > 1500) {
+        if (Shell.ready && System.currentTimeMillis() - lastAfAt > 1500) {
             val af = Shell.exec("dumpsys media.audio_flinger").out
             lastAf = Parsers.parseAudioFlinger(af); lastAfText = af; lastAfAt = System.currentTimeMillis()
         }
-        val af = lastAf ?: return
+        val af = if (Shell.ready) lastAf else null
         lock.withLock {
             val now = System.currentTimeMillis()
+            watchdogTicks++
+            var healthy = 0; var total = 0
             for (c in chains.values) {
                 if (c.closedAt != 0L) continue
                 val problems = ArrayList<String>()
                 var holderPid: Int? = null
                 var holderEffect = ""
+                var needHeal = false
                 c.slots.forEachIndexed { i, s ->
                     val fx = s.fx
                     if (fx == null) { if (s.error == null) problems += "${s.name} missing"; return@forEachIndexed }
+                    total++
                     // our own change is still settling
-                    if (c.recentlyTouched(i)) return@forEachIndexed
-                    val id = runCatching { fx.id }.getOrNull() ?: run { problems += "${s.name} dead"; return@forEachIndexed }
-                    val type = runCatching { fx.descriptor.type.toString() }.getOrNull()
-                    val chk = Verify.locate(af, id, c.session, type, myPid)
-                    c.lastDumpIds[i] = chk.dumpIds; c.lastDumpMatch[i] = chk.matchedId
-                    val idNote = "held id $id, dump ids ${chk.dumpIds.ifEmpty { "none" }}"
-                    when {
-                        !chk.present -> { problems += "${s.name} not in dump ($idNote)"; if (c.wanted[i]) selfMiss(c, i, s.name, id, idNote) }
-                        chk.holderPid != null -> { problems += "${s.name} no control ($idNote)"; holderPid = holderPid ?: chk.holderPid; if (holderEffect.isEmpty()) holderEffect = s.name }
-                        !chk.weHaveControl -> { problems += "${s.name} no control (self, $idNote)"; selfMiss(c, i, s.name, id, idNote) }
-                        c.wanted[i] && chk.enabled != true -> {
-                            problems += "${s.name} not enabled (self, $idNote)"
-                            if (chk.matchedId != null && chk.matchedId != id) problems += "${s.name} dump entry ${chk.matchedId} differs from held id $id"
-                            if (c.lastEnableRc[i] == 0 && c.dumpLogged.add(id) && chk.matchedId != null)
-                                ReassertLog.add("dump", c.session, c.pkg, "${s.name} shows Enabled=n although setEnabled(true) returned 0", Parsers.effectBlock(lastAfText, chk.matchedId).take(4000))
-                            selfMiss(c, i, s.name, id, idNote)
+                    if (c.recentlyTouched(i)) { healthy++; return@forEachIndexed }
+                    val id = runCatching { fx.id }.getOrNull() ?: run { problems += "${s.name} dead"; needHeal = true; return@forEachIndexed }
+                    // 1. our own handle, checked directly every tick (needs no Shizuku)
+                    val direct = if (c.wanted[i]) c.handleProblem(i) else null
+                    if (direct != null) { problems += "${s.name} $direct (handle, id $id)"; needHeal = true }
+                    // 2. the dump, matching only the exact held id
+                    var dumpOk = true
+                    if (af != null) {
+                        val type = runCatching { fx.descriptor.type.toString() }.getOrNull()
+                        val chk = Verify.locate(af, id, c.session, type, myPid)
+                        c.lastDumpIds[i] = chk.dumpIds; c.lastDumpMatch[i] = chk.matchedId
+                        val idNote = "held id $id, dump ids ${chk.dumpIds.ifEmpty { "none" }}"
+                        when {
+                            !chk.present && chk.dumpIds.isNotEmpty() -> { problems += "${s.name} held id missing from dump, other instance(s) of ours present: leak ($idNote)"; needHeal = true; dumpOk = false }
+                            !chk.present -> { if (c.wanted[i]) { problems += "${s.name} not in dump ($idNote)"; needHeal = true; dumpOk = false } }
+                            chk.holderPid != null -> { problems += "${s.name} no control ($idNote)"; holderPid = holderPid ?: chk.holderPid; if (holderEffect.isEmpty()) holderEffect = s.name; dumpOk = false }
+                            !chk.weHaveControl -> { problems += "${s.name} no control (self, $idNote)"; needHeal = true; dumpOk = false }
+                            c.wanted[i] && chk.enabled != true -> {
+                                problems += "${s.name} not enabled (self, $idNote)"; needHeal = true; dumpOk = false
+                                if (c.lastEnableRc[i] == 0 && c.dumpLogged.add(id) && chk.matchedId != null)
+                                    ReassertLog.add("dump", c.session, c.pkg, "${s.name} shows Enabled=n although setEnabled(true) returned 0", Parsers.effectBlock(lastAfText, chk.matchedId).take(4000))
+                            }
                         }
-                        else -> c.misses[i] = 0
                     }
+                    if (direct == null && dumpOk) { c.misses[i] = 0; healthy++ }
                 }
                 if (problems.isEmpty()) {
                     holders.remove(c.session)
@@ -493,14 +521,111 @@ object Engine {
                 }
                 val hp = holderPid
                 // "another app" only when the dump shows another pid holding control of one of our effects
-                if (hp != null) holders[c.session] = Conflict(holderOf(af, hp), hp, holderEffect, c.session, c.pkg) else holders.remove(c.session)
+                if (hp != null && af != null) holders[c.session] = Conflict(holderOf(af, hp), hp, holderEffect, c.session, c.pkg) else if (!needHeal) holders.remove(c.session)
                 ReassertLog.add("watchdog", c.session, c.pkg, problems.joinToString(", "))
                 if (now >= c.holdOffUntil) {
                     if (hp != null) onTrouble(c, "watchdog: ${problems.first()}")
-                    else requestReassert(c.session, "watchdog: ${problems.first()}")   // self-inflicted: repair without counting toward back-off
+                    if (needHeal) scheduleHeal(c.session)
                 }
             }
-            statuses(lastPlayers, af)
+            if (Diag.verbose.value && watchdogTicks % 20 == 0) ReassertLog.add("heartbeat", null, null, "watchdog alive: ${chains.size} session(s), $healthy of $total effect handles healthy", "registry ${EffectRegistry.count()} live")
+            if (af != null) statuses(lastPlayers, af)
+        }
+    }
+
+    // ------------------------------------------------------------ control repair
+
+    /** After any push: if one of our handles lacks control or is not enabled, repair it (also on the slider path). */
+    private fun afterPush(c: SessionChain) { if (c.unhealthy().isNotEmpty()) scheduleHeal(c.session) }
+
+    /** Retries at 200 ms, 1 s, then every 3 s, each time looking at who holds control. */
+    private fun scheduleHeal(session: Int) {
+        if (!healing.add(session)) return
+        healStep(session, 0)
+    }
+
+    private fun healStep(session: Int, step: Int) {
+        val d = when (step) { 0 -> 200L; 1 -> 1000L; else -> 3000L }
+        scope.launch {
+            delay(d)
+            val again = runCatching { healOnce(session, step) }.onFailure { ReassertLog.add("error", session, null, "heal failed", it.toString()) }.getOrDefault(false)
+            if (again && step < 40) healStep(session, step + 1) else healing.remove(session)
+        }
+    }
+
+    private suspend fun healOnce(session: Int, step: Int): Boolean {
+        if (!enabled.value || selfChecking) return false
+        if (Shell.ready && System.currentTimeMillis() - lastAfAt > 400) {
+            val txt = Shell.exec("dumpsys media.audio_flinger").out
+            if (txt.isNotEmpty()) { lastAf = Parsers.parseAudioFlinger(txt); lastAfText = txt; lastAfAt = System.currentTimeMillis() }
+        }
+        return lock.withLock {
+            val c = chains[session] ?: return@withLock false
+            if (c.closedAt != 0L) return@withLock false
+            val af = if (Shell.ready) lastAf else null
+            var again = false
+            for (i in c.slots.indices) {
+                val s = c.slots[i]; val fx = s.fx ?: continue
+                if (!c.wanted[i]) continue
+                if (c.handleProblem(i) == null && c.lastEnableRc[i] != -5) { c.misses[i] = 0; continue }
+                val id = runCatching { fx.id }.getOrNull() ?: -1
+                val type = c.typeOf(i)
+                var conflict = false
+                val strays = EffectRegistry.others(session, type, fx)
+                if (strays.isNotEmpty()) {
+                    val n = EffectRegistry.releaseEntries(strays)
+                    ReassertLog.add("leak", session, c.pkg, "released $n stray ${s.name} instance(s) of ours", strays.joinToString { "${it.purpose} id ${it.id}" })
+                } else if (af != null) {
+                    val chk = Verify.locate(af, id, session, type, myPid)
+                    val hp = chk.holderPid
+                    if (hp != null) {
+                        conflict = true
+                        holders[session] = Conflict(holderOf(af, hp), hp, s.name, session, c.pkg)
+                        if (step == 0) ReassertLog.add("conflict", session, c.pkg, "another app holds control of ${s.name}", "pid $hp")
+                    } else if (chk.dumpIds.any { it != id }) {
+                        ReassertLog.add("orphan", session, c.pkg, "orphan holds control of ${s.name}; hard reset of the session", "held id $id, dump ids ${chk.dumpIds}")
+                        hardResetSession(c)
+                        return@withLock false
+                    }
+                }
+                c.push(plan(), force = true)
+                if (c.handleProblem(i) == null && c.lastEnableRc[i] != -5) {
+                    if (!conflict) holders.remove(session)
+                    ReassertLog.add("repair", session, c.pkg, "${s.name} control and enable restored", "step $step")
+                } else {
+                    again = true
+                    if (!conflict && step >= 1) selfMiss(c, i, s.name, id, "heal step $step")
+                }
+            }
+            again
+        }
+    }
+
+    /** Releases everything we hold on one session, forces a collection and lets the next poll rebuild it. Lock held. */
+    private fun hardResetSession(c: SessionChain) {
+        chains.remove(c.session); holders.remove(c.session)
+        c.release()
+        val n = EffectRegistry.releaseSession(c.session)
+        System.gc()
+        ReassertLog.add("reset", c.session, c.pkg, "hard reset of the session", "released ${n} registered instance(s)")
+        Viz.refresh("hard reset", c.session)
+        scope.launch { delay(300); requestPoll() }
+    }
+
+    /** Releases every registered effect and tap, waits 300 ms and rebuilds; the debug menu's "Release ALL effects". */
+    fun hardReset() {
+        scope.launch {
+            lock.withLock {
+                val n = chains.size
+                releaseAll("hard reset")
+                val extra = EffectRegistry.releaseAll()
+                System.gc()
+                ReassertLog.add("reset", null, null, "hard reset: released everything", "$n chain(s), $extra other registered instance(s)")
+            }
+            delay(300)
+            lock.withLock { firstSeen.clear() }
+            Viz.refresh("hard reset")
+            requestPoll()
         }
     }
 
@@ -510,7 +635,7 @@ object Engine {
         val (old, new) = c.recreateSlot(i)
         c.push(plan(), force = true)
         ReassertLog.add("escalated", c.session, c.pkg, "escalated: recreated $name, old id ${old ?: heldId} \u2192 new id ${new ?: "none"}", idNote)
-        Viz.refresh("escalated recreate of $name")
+        Viz.refresh("escalated recreate of $name", c.session)
     }
 
     private fun releaseAll(why: String) {

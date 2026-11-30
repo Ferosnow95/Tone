@@ -14,13 +14,13 @@ object Verify {
     }
 
     /**
-     * Finds our effect in the dump by the id we hold, and otherwise by our pid plus the effect type on that session,
-     * so a stale cached id cannot hide a live effect.
+     * Finds our effect in the dump by the exact id we hold. If that id is missing, [EffectCheck.dumpIds] lists other
+     * instances of the same type that our pid holds on the session: those are leaks, never a healthy match.
      */
     fun locate(af: AfDump, heldId: Int?, session: Int, typeUuid: String?, myPid: Int): EffectCheck {
         val mine = af.effects.filter { it.session == session && it.clients.any { c -> c.pid == myPid } && (typeUuid == null || it.type.equals(typeUuid, true)) }
         val ids = mine.mapNotNull { it.id }
-        val e = mine.firstOrNull { it.id == heldId } ?: heldId?.let { id -> af.effects.firstOrNull { it.id == id } } ?: mine.firstOrNull()
+        val e = af.effects.firstOrNull { it.id == heldId && heldId != null && (it.session == session || it.session == null) }
             ?: return EffectCheck(false, null, false, null, null, ids)
         val me = e.clients.firstOrNull { it.pid == myPid }
         val other = e.clients.firstOrNull { it.control && it.pid != myPid }
