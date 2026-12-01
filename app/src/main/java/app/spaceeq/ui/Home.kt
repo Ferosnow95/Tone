@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -88,15 +90,13 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, pane: Boolean = false)
             }
         }
         val controls: @Composable (Modifier) -> Unit = { m ->
-            Column(m) {
+            Column(if (pane) m.verticalScroll(androidx.compose.foundation.rememberScrollState()) else m) {
                 Pill(pillText, on = enabled, warn = conflict != null) { Engine.setEnabled(!enabled) }
                 Spacer(Modifier.height(12.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)) {
-                    items(SPACE_PRESETS) { p ->
-                        PresetChip(p.label, profile.space.presetId == p.id) { Engine.updateProfile { it.copy(space = it.space.withPreset(p)) } }
-                    }
+                ChipFlow(Modifier.padding(horizontal = 16.dp)) {
+                    SPACE_PRESETS.forEach { p -> PresetChip(p.label, profile.space.presetId == p.id) { Engine.updateProfile { it.copy(space = it.space.withPreset(p)) } } }
                 }
-                Tiles(profile, Modifier.weight(1f).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (wide || pane) 100.dp else 102.dp), onOpen, pane)
+                Tiles(profile, (if (pane) Modifier else Modifier.weight(1f)).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (pane) 24.dp + navClearance() else if (wide) 100.dp else 102.dp), onOpen, pane)
             }
         }
         if (wide) {
@@ -157,7 +157,7 @@ private fun Tiles(p: Profile, modifier: Modifier, onOpen: (Int) -> Unit, stacked
         { m -> Tile("Virtualizer", virtName, if (!vOn) "Off" else if (s.virtMode == VirtMode.OFF) "Off" else "Strength ${Fmt.pct(s.virtStrength)}", vOn, m, { onOpen(1) }, { Engine.setToggle(Toggle.VIRTUALIZER, !p.switches.virtualizer) }, !stacked) { VirtArt(if (s.virtMode == VirtMode.OFF) 0f else s.virtStrength) } },
         { m -> Tile("EQ", EqMath.shapeName(p.tone), if (eOn) "${Fmt.db(maxG)} · bass ${Fmt.db(EqMath.bassDb(p.tone.bass))}" else "Off", eOn, m, { onOpen(2) }, { Engine.setToggle(Toggle.EQ, !p.switches.eq) }, !stacked) { EqArt(p.tone.gains) } },
     )
-    if (stacked) Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) { tiles.forEach { it(Modifier.weight(1f).fillMaxWidth()) } }
+    if (stacked) Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) { tiles.forEach { it(Modifier.fillMaxWidth().heightIn(min = 104.dp)) } }
     else Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) { tiles.forEach { it(Modifier.weight(1f).fillMaxHeight()) } }
 }
 

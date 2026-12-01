@@ -116,29 +116,63 @@ object Engine {
 
     private fun saveAutoEq() { prefs.autoEq = AutoEqStore.toJson(autoEqSaved.value) }
 
-    /** Saves [p] for the current output (null forgets it) and applies it at once. Speakers have no profile. */
-    fun setAutoEq(p: AutoEqProfile?) {
-        val r = route.value
-        if (r.cls != DeviceClass.HEADPHONES) return
-        val old = AutoEqStore.lookup(autoEqSaved.value, r)
+    /** Saves [p] for the output [key]/[name] (null forgets it). It only takes effect while that output is the active one. */
+    fun assignAutoEq(p: AutoEqProfile?, key: String, name: String) {
         var m = autoEqSaved.value
-        if (old != null && old.key != r.key) m = m - old.key
-        m = if (p == null) m - r.key else m + (r.key to AutoEqAssign(r.key, r.name, p))
+        m = if (p == null) m - key else m + (key to AutoEqAssign(key, name, p))
         autoEqSaved.value = m; saveAutoEq(); recomputeActive()
-        ReassertLog.add("autoeq", null, null, if (p == null) "AutoEQ cleared for ${r.name}" else "AutoEQ ${p.label} for ${r.name}",
+        ReassertLog.add("autoeq", null, null, if (p == null) "AutoEQ cleared for $name" else "AutoEQ ${p.label} assigned to $name",
             p?.let { "preamp ${"%.1f".format(it.preampDb)} dB, ${it.filters.count { f -> f.enabled }} filters, source ${it.source}" } ?: "")
         requestReassert(null, "autoeq changed")
     }
 
-    fun editAutoEq(f: (AutoEqProfile) -> AutoEqProfile) {
-        val cur = autoEq.value ?: return
+    /** Clears whatever profile applies to the current output. */
+    fun setAutoEq(p: AutoEqProfile?) {
+        val r = route.value
+        if (p == null) { (AutoEqStore.lookup(autoEqSaved.value, r)?.key ?: r.key).let { assignAutoEq(null, it, r.name) }; return }
+        if (r.cls == DeviceClass.HEADPHONES) assignAutoEq(p, r.key, r.name)
+    }
+
+    fun editAutoEq(key: String, f: (AutoEqProfile) -> AutoEqProfile) {
+        val cur = autoEqSaved.value[key] ?: return
         val next = f(cur.profile)
         if (next == cur.profile) return
-        autoEqSaved.value = autoEqSaved.value + (cur.key to cur.copy(profile = next))
+        autoEqSaved.value = autoEqSaved.value + (key to cur.copy(profile = next))
         saveAutoEq(); recomputeActive()
-        if (Diag.verbose.value) ReassertLog.add("autoeq", null, null, "AutoEQ edited", "preamp ${"%.1f".format(next.preampDb)} dB, ${next.filters.size} filters")
+        if (Diag.verbose.value) ReassertLog.add("autoeq", null, null, "AutoEQ edited (${cur.deviceName})", "preamp ${"%.1f".format(next.preampDb)} dB, ${next.filters.size} filters")
         requestReassert(null, "autoeq edited")
     }
+
+    /** Outputs a profile can be assigned to: the current headphones, connected outputs, saved devices and paired Bluetooth devices. */
+    fun deviceChoices(): List<DeviceChoice> {
+        val out = LinkedHashMap<String, DeviceChoice>()
+        fun add(c: DeviceChoice) { if (out.values.none { it.key == c.key || it.name.equals(c.name, true) }) out[c.key] = c }
+        route.value.takeIf { it.cls == DeviceClass.HEADPHONES }?.let { add(DeviceChoice(it.key, it.name, "Connected now")) }
+        runCatching {
+            for (d in am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                val kind = when (d.type) { AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth"
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET -> "Wired"; else -> null } ?: continue
+                val n = d.productName?.toString()?.ifBlank { null } ?: kind
+                add(DeviceChoice(RouteInfo(DeviceClass.HEADPHONES, kind, n, d.address).key, n, "Connected"))
+            }
+        }
+        for (a in autoEqSaved.value.values) add(DeviceChoice(a.key, a.deviceName, "Saved"))
+        for (a in ddcSaved.value.values) add(DeviceChoice(a.key, a.deviceName, "Saved"))
+        for (b in pairedBluetooth()) add(DeviceChoice("Bluetooth:${b.second}", b.first, "Paired"))
+        return out.values.toList()
+    }
+
+    fun hasBluetoothPermission() = android.os.Build.VERSION.SDK_INT < 31 || app.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun pairedBluetooth(): List<Pair<String, String>> = runCatching {
+        if (!hasBluetoothPermission()) return emptyList()
+        val bm = app.getSystemService(android.bluetooth.BluetoothManager::class.java)
+        bm?.adapter?.bondedDevices?.mapNotNull { d -> d.name?.let { it to d.address } } ?: emptyList()
+    }.getOrDefault(emptyList())
+
+    /** A manually typed headphone name; matched against the connected output's name. */
+    fun manualChoice(name: String) = DeviceChoice("Manual:${name.trim().lowercase()}", name.trim(), "Typed name")
 
     /** Keeps a DDC for the current headphone output (restored when it reconnects), or in the profile on other outputs. */
     fun setDdc(d: DdcData) {
@@ -226,6 +260,7 @@ object Engine {
 
     fun onSessionBroadcast(open: Boolean, pkg: String, session: Int) {
         if (session <= 0) return
+        if (SessionFilter.isSystemPkg(pkg) || session in systemSessions) { noteSystemSkip(session, pkg, null); return }
         if (open) broadcastSessions[session] = pkg else broadcastSessions.remove(session)
         ReassertLog.add(if (open) "OPEN" else "CLOSE", session, pkg, "session broadcast")
         scope.launch {
@@ -342,7 +377,8 @@ object Engine {
         fun add(p: Player) { found.putIfAbsent("${p.pkg}|${p.session}", p) }
         // active tracks straight from the mixer threads
         afd?.threads?.forEach { t ->
-            t.tracks.filter { it.active && it.session > 0 && (it.uid ?: 0) >= 10000 && it.uid != myUid }.forEach { tr ->
+            t.tracks.filter { it.active && it.session > 0 && it.uid != null && it.uid != myUid }.forEach { tr ->
+                if (SessionFilter.isSystem(tr.uid, null)) { noteSystemSkip(tr.session, pkgForUid(tr.uid!!), tr.uid); return@forEach }
                 val cfg = cfgs.firstOrNull { it.uid == tr.uid }
                 add(Player(pkgForUid(tr.uid!!), tr.uid, tr.session, cfg == null || usageOk(cfg.usage), FingerprintParse.forSession(afd, tr.session)))
             }
@@ -352,28 +388,25 @@ object Engine {
         val extra = if (cfgs.isNotEmpty()) cfgs.map { Triple(it.uid, it.session, Parsers.usageName(it.usage)) }
         else api.map { Triple(it.uid, it.session, Parsers.usageName(it.usage.toString())) }
         for ((uid, sess, usage) in extra) {
-            if (uid in seenUids || uid == myUid || uid < 10000) continue
+            if (uid in seenUids || uid == myUid || uid < 0) continue
             val pkg = pkgForUid(uid)
+            if (SessionFilter.isSystem(uid, pkg)) { noteSystemSkip(sess, pkg, uid); continue }
             val s = sess ?: broadcastSessions.entries.firstOrNull { it.value == pkg }?.key
             add(Player(pkg, uid, s, usageOk(usage), s?.let { sid -> afd?.let { FingerprintParse.forSession(it, sid) } }))
         }
-        val list = found.values.filter { it.usageOk && !skipSystem(it, cfgs) }
+        val list = found.values.filter { it.usageOk && !SessionFilter.isSystem(it.uid, it.pkg).also { sys -> if (sys) noteSystemSkip(it.session, it.pkg, it.uid) } }
         if (afd != null && pollCount++ % 5 == 0) refreshSideInfo(afd, afText)
         lock.withLock { reconcile(list, afd) }
     }
 
-    private val skipLogged = HashSet<String>()
+    private val skipLogged = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Sessions seen from system clients; any chain on one of them is released. */
+    private val systemSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
 
-    /** System sessions (uid 1000, package "android") are only taken when they are real media playback with a track. */
-    private fun skipSystem(p: Player, cfgs: List<PlaybackCfg>): Boolean {
-        val system = p.uid < 10000 || p.pkg == "android"
-        if (!system) return false
-        val cfg = cfgs.firstOrNull { it.uid == p.uid }
-        val media = cfg != null && usageOk(cfg.usage) && p.fp != null
-        if (media) return false
-        val reason = when { cfg == null -> "system session without a media playback entry"; !usageOk(cfg.usage) -> "system session with usage ${cfg.usage}"; else -> "system session without a playing track" }
-        if (skipLogged.add("${p.pkg}|${p.session}|$reason")) ReassertLog.add("skip", p.session, p.pkg, "skipped session: $reason", "uid ${p.uid}")
-        return true
+    /** Remembers a system session and logs it once. */
+    private fun noteSystemSkip(session: Int?, pkg: String, uid: Int?) {
+        if (session != null && session > 0) systemSessions.add(session)
+        if (skipLogged.add("$pkg|$session")) ReassertLog.add("skip", session, pkg, "skipped system session", "uid $uid, appId ${uid?.let { SessionFilter.appId(it) }}")
     }
 
     private suspend fun refreshSideInfo(afd: AfDump, afText: String) {
@@ -393,9 +426,14 @@ object Engine {
         lastPlayers = list
         val now = System.currentTimeMillis()
         val on = enabled.value
-        val targets = list.filter { it.session != null && it.session > 0 }.distinctBy { it.session }.take(6)
+        val targets = list.filter { it.session != null && it.session > 0 && it.session !in systemSessions }.distinctBy { it.session }.take(6)
         val targetIds = targets.map { it.session!! }.toSet()
 
+        // chains that ended up on a system session (any earlier path) are released at once
+        for (c in chains.values.toList()) if (c.session in systemSessions || SessionFilter.isSystemPkg(c.pkg)) {
+            c.release(); chains.remove(c.session); holders.remove(c.session)
+            ReassertLog.add("release", c.session, c.pkg, "system session, effects removed")
+        }
         // existing chains: reopen, hand over to the grace timer, or expire
         for (c in chains.values.toList()) {
             val t = targets.firstOrNull { it.session == c.session }

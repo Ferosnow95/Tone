@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
+import app.spaceeq.core.DeviceChoice
 import app.spaceeq.core.DeviceCaps
 import app.spaceeq.core.DeviceClass
 import app.spaceeq.core.EffectPlan
@@ -36,6 +37,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -69,7 +72,8 @@ fun ToneScreen(chip: String?) {
     val sw = profile.switches
     var sel by remember { mutableIntStateOf(5) }
     var picker by remember { mutableStateOf(false) }
-    var editor by remember { mutableStateOf(false) }
+    var editKey by remember { mutableStateOf<String?>(null) }
+    var pickFor by remember { mutableStateOf<DeviceChoice?>(null) }
     var ddcMsg by remember { mutableStateOf<String?>(null) }
     val plan = remember(profile, auto, route, ddcNow) { EffectPlan.build(profile, DeviceCaps.current(), route.cls, route.kind, auto?.profile, ddcNow) }
     fun setTone(f: (ToneConfig) -> ToneConfig) = Engine.updateProfile { p -> p.copy(tone = f(p.tone)) }
@@ -82,32 +86,32 @@ fun ToneScreen(chip: String?) {
         ddcMsg = if (text == null) "Could not read that file" else Engine.importDdc(name, text).fold({ "Imported ${it.sections} sections" }, { it.message })
     }
 
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 112.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = navClearance())) {
         ScreenHeader("Tone", "Drag the points to shape it", chip)
         Panes(left = {
             Card { HeaderSwitch("Tone effects", sw.tone, { Engine.setToggle(Toggle.TONE, it) }, "Master switch for everything on this screen") }
             Card(Modifier.alpha(if (sw.autoEqOn) 1f else .55f)) {
                 HeaderSwitch("AutoEQ", sw.autoeq, { Engine.setToggle(Toggle.AUTOEQ, it) }, if (sw.tone) "Headphone correction, under your own curve" else "Held off by the Tone switch")
-                if (route.cls != DeviceClass.HEADPHONES) {
-                    Text("AutoEQ is for headphones. The output is ${route.name}; connect headphones to pick a profile for them.", color = a.muted, fontSize = 13.sp)
-                } else {
-                    Text(auto?.profile?.label ?: "No profile for ${route.name}", color = a.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                    auto?.profile?.let { p -> Text("${p.source} · preamp ${Fmt.db1(p.preampDb)} · ${p.filters.count { it.enabled }} filters", color = a.muted, fontSize = 13.sp) }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item { PresetChip(if (auto == null) "Choose profile" else "Change", false) { picker = true } }
-                        if (auto != null) {
-                            item { PresetChip("Edit", false) { editor = true } }
-                            item { PresetChip("Clear", false) { Engine.setAutoEq(null) } }
+                Text(if (route.cls == DeviceClass.HEADPHONES) "Output now: ${route.name}" else "Output now: ${route.name}. A profile is applied only on the headphones it is assigned to.", color = a.muted, fontSize = 13.sp)
+                if (saved.isEmpty()) Text("No profiles yet", color = a.text, fontSize = 16.sp)
+                saved.values.forEach { d ->
+                    val live = auto?.key == d.key
+                    Column(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).background(a.surfaceHigh).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${d.deviceName}${if (live) " · active" else ""}", color = a.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("${d.profile.label} · ${d.profile.source} · preamp ${Fmt.db1(d.profile.preampDb)}", color = a.muted, fontSize = 12.sp)
+                        ChipFlow {
+                            PresetChip("Edit", false) { editKey = d.key }
+                            PresetChip("Change", false) { pickFor = DeviceChoice(d.key, d.deviceName, "") }
+                            PresetChip("Remove", false) { Engine.assignAutoEq(null, d.key, d.deviceName) }
                         }
                     }
-                    Text("Remembered for ${route.name}; Tone switches to it when this ${route.kind.lowercase()} output connects. ${saved.size} saved.", color = a.muted, fontSize = 12.sp)
                 }
+                ChipFlow { PresetChip("Choose profile", false) { picker = true } }
+                Text("Remembered per output (Bluetooth address, else name) and switched in when it connects.", color = a.muted, fontSize = 12.sp)
             }
             Card(Modifier.alpha(if (sw.tone) 1f else .55f)) {
-                H2("TargetCurve curve")
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(TargetCurve.entries) { tg -> PresetChip(tg.label, t.target == tg) { setTone { it.copy(target = tg) } } }
-                }
+                H2("Target curve")
+                ChipFlow { TargetCurve.entries.forEach { tg -> PresetChip(tg.label, t.target == tg) { setTone { it.copy(target = tg) } } } }
                 if (auto != null && t.target != TargetCurve.OFF) Text("AutoEQ profiles are already fitted to Harman, so only the difference to Harman is added.", color = a.muted, fontSize = 12.sp)
                 LabeledSlider("Bass tilt", (t.bassTilt + Layers.TILT_MAX) / (2 * Layers.TILT_MAX), Fmt.db1(t.bassTilt), { v -> setTone { it.copy(bassTilt = ((v * 2 * Layers.TILT_MAX - Layers.TILT_MAX) * 2).roundToInt() / 2f) } })
                 LabeledSlider("Treble tilt", (t.trebleTilt + Layers.TILT_MAX) / (2 * Layers.TILT_MAX), Fmt.db1(t.trebleTilt), { v -> setTone { it.copy(trebleTilt = ((v * 2 * Layers.TILT_MAX - Layers.TILT_MAX) * 2).roundToInt() / 2f) } })
@@ -176,19 +180,20 @@ fun ToneScreen(chip: String?) {
                 HeaderSwitch("DDC import", sw.ddc, { Engine.setToggle(Toggle.DDC, it) }, if (sw.tone) "ViPER .vdc corrections, remembered per headphones" else "Held off by the Tone switch")
                 val d = ddcNow
                 Text(if (d == null) "No file loaded" else "${d.name} · ${d.sections} sections at ${d.sampleRate / 1000f} kHz · preamp ${Fmt.db1(d.preampDb)}", color = a.text, fontSize = 14.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { PresetChip(if (d == null) "Browse DDCs" else "Change", false) { ddcPicker = true } }
-                    item { PresetChip("Import file", false) { pickDdc.launch(arrayOf("*/*")) } }
-                    if (d != null) item { PresetChip("Remove", false) { Engine.clearDdc() } }
+                ChipFlow {
+                    PresetChip(if (d == null) "Browse DDCs" else "Change", false) { ddcPicker = true }
+                    PresetChip("Import file", false) { pickDdc.launch(arrayOf("*/*")) }
+                    if (d != null) PresetChip("Remove", false) { Engine.clearDdc() }
                 }
                 ddcMsg?.let { Text(it, color = a.muted, fontSize = 12.sp) }
                 Text("The response is mapped onto the 30 equaliser bands, so narrow notches and phase are approximated.", color = a.muted, fontSize = 12.sp)
             }
         })
     }
-    if (picker) AutoEqPicker { picker = false }
+    if (picker) AutoEqPicker(null) { picker = false }
+    pickFor?.let { d -> AutoEqPicker(d) { pickFor = null } }
     if (ddcPicker) DdcPicker { ddcPicker = false }
-    if (editor) auto?.profile?.let { AutoEqEditor(it) { editor = false } }
+    editKey?.let { k -> AutoEqEditor(k) { editKey = null } }
 }
 
 /** Read-only plot of the summed band gains (30 bands, +-15 dB). */

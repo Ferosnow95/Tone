@@ -176,7 +176,7 @@ object AutoEqParser {
     }.toList()
 
     /** Every query word must appear in the name or source, ranked by shorter names first. */
-    fun search(all: List<AutoEqEntry>, query: String, limit: Int = 120): List<AutoEqEntry> {
+    fun search(all: List<AutoEqEntry>, query: String, limit: Int = Int.MAX_VALUE): List<AutoEqEntry> {
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.isEmpty()) return all.take(limit)
         return all.filter { e -> val hay = (e.name + " " + e.source + " " + e.form).lowercase(); words.all { it in hay } }

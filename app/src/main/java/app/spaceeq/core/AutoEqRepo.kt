@@ -8,6 +8,9 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** An output a profile can be assigned to. [key] matches RouteInfo.key; a typed name is matched by name. */
+data class DeviceChoice(val key: String, val name: String, val note: String)
+
 /** A headphone profile saved for one output (by Bluetooth address, or name). */
 data class AutoEqAssign(val key: String, val deviceName: String, val profile: AutoEqProfile)
 
@@ -132,7 +135,7 @@ object DdcIndex {
         (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("type") == "blob" && it.optString("path").endsWith(".vdc", true) }.map { it.getString("path") }
     }.getOrDefault(emptyList())
 
-    fun search(all: List<DdcEntry>, q: String, limit: Int = 150): List<DdcEntry> {
+    fun search(all: List<DdcEntry>, q: String, limit: Int = Int.MAX_VALUE): List<DdcEntry> {
         val w = q.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (w.isEmpty()) return all.sortedBy { it.name.lowercase() }.take(limit)
         return all.filter { e -> val h = e.name.lowercase(); w.all { it in h } }.sortedBy { it.name.length }.take(limit)

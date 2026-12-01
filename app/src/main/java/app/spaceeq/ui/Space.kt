@@ -76,23 +76,19 @@ fun SpaceScreen(chip: String?) {
     var more by remember { mutableStateOf(false) }
     fun setControls(f: (ReverbControls) -> ReverbControls) = Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(controls = f(p.space.controls)))) }
 
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 112.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = navClearance())) {
         ScreenHeader("Space", "Room and stage around your music", chip)
         Panes(left = {
             Card { HeaderSwitch("Space effects", sw.space, { Engine.setToggle(Toggle.SPACE, it) }, "Master switch for reverb and virtualizer") }
             Card {
                 H2("Styles")
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(app.spaceeq.core.EFFECT_STYLES) { st -> PresetChip(st.label, profile.style == st.id) { Engine.applyStyle(st) } }
-                }
+                ChipFlow { app.spaceeq.core.EFFECT_STYLES.forEach { st -> PresetChip(st.label, profile.style == st.id) { Engine.applyStyle(st) } } }
                 Text(app.spaceeq.core.EFFECT_STYLES.firstOrNull { it.id == profile.style }?.blurb ?: "One tap sets the room, the virtualizer and a few tone settings together", color = a.muted, fontSize = 13.sp)
             }
             Card {
                 H2("Space amount")
                 LabeledSlider("Amount", s.amount / 100f, "${s.amount}%", { v -> Engine.updateProfile { p -> p.copy(space = p.space.copy(amount = (v * 100).roundToInt())) } })
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(SPACE_PRESETS) { p -> PresetChip(p.label, s.presetId == p.id) { Engine.updateProfile { it.copy(space = it.space.withPreset(p)) } } }
-                }
+                ChipFlow { SPACE_PRESETS.forEach { p -> PresetChip(p.label, s.presetId == p.id) { Engine.updateProfile { it.copy(space = it.space.withPreset(p)) } } } }
             }
             Card(Modifier.alpha(if (sw.reverbOn) 1f else .55f)) {
                 HeaderSwitch("Reverb", sw.reverb, { Engine.setToggle(Toggle.REVERB, it) }, if (sw.space) null else "Held off by the Space switch")

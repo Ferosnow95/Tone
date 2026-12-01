@@ -83,7 +83,7 @@ fun PipelineScreen(chip: String?) {
         "Virtual" to (on && profile.isEffective(Toggle.VIRTUALIZER) && s.virtMode != app.spaceeq.core.VirtMode.OFF && s.virtStrength * s.amount > 0f),
         "Loud" to (on && profile.isEffective(Toggle.LOUDNESS) && t.loudness > 0),
     )
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 112.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = navClearance())) {
         ScreenHeader("Pipeline", "Where Tone sits in the audio path", null)
         Panes(left = {
             Text("Playing now", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
