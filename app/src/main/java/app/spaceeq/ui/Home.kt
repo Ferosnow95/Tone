@@ -3,6 +3,8 @@ package app.spaceeq.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.combinedClickable
@@ -77,6 +79,7 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, pane: Boolean = false)
         playing -> "On · attaching…"
         else -> "On · waiting for audio"
     }
+    val ui by Engine.ui.collectAsState()
     val title = "${profile.styleLabel ?: profile.space.presetLabel} · ${profile.space.amount}%"
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -84,7 +87,7 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, pane: Boolean = false)
         val wide = mw >= 600.dp && !pane
         val hero: @Composable (Modifier, Dp) -> Unit = { m, size ->
             Column(m, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                SpaceDial(size, profile.space.amount, title, enabled && processed != null, { v -> Engine.updateProfile { p -> p.copy(space = p.space.copy(amount = v)) } })
+                SpaceDial(size, profile.space.amount, title, ui, enabled && processed != null, { v -> Engine.updateProfile { p -> p.copy(space = p.space.copy(amount = v)) } })
                 Text(title, color = a.text, fontSize = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Text("Touch the shape to turn it", color = a.muted, fontSize = 14.sp)
             }
@@ -103,14 +106,14 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, pane: Boolean = false)
             Column(Modifier.fillMaxSize()) {
                 HomeHeader(headerChip)
                 Row(Modifier.fillMaxSize()) {
-                    hero(Modifier.weight(1f).fillMaxHeight(), minOf(380.dp, mw / 2 - 32.dp, mh - 220.dp))
+                    hero(Modifier.weight(1f).fillMaxHeight(), minOf(mw / 2 - 16.dp, mh - 190.dp) * ui.size)
                     controls(Modifier.weight(1f).fillMaxHeight().padding(top = 8.dp, end = 8.dp))
                 }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
                 HomeHeader(headerChip)
-                hero(Modifier.fillMaxWidth(), minOf(340.dp, mw - 32.dp, mh * .40f))
+                hero(Modifier.fillMaxWidth(), minOf(mw - 16.dp, mh * .48f) * ui.size)
                 Spacer(Modifier.height(10.dp))
                 controls(Modifier.weight(1f))
             }
@@ -128,6 +131,10 @@ private fun HomeHeader(chip: String) {
             modifier = Modifier.combinedClickable(onLongClick = { st.menu = true }, onClick = {}))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             AppChip(chip)
+            val open = LocalOpenSettings.current
+            Box(Modifier.size(40.dp).clip(androidx.compose.foundation.shape.CircleShape).clickable(role = Role.Button, onClick = open).semantics { contentDescription = "Settings" }, contentAlignment = Alignment.Center) {
+                SvgIcon(Icons24.SETTINGS, a.text, size = 22.dp)
+            }
             Box { OverflowButton(st); DebugMenu(st) }
         }
     }

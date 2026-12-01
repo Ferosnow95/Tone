@@ -32,7 +32,12 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import app.spaceeq.core.Envelope
+import app.spaceeq.core.UiSettings
 import app.spaceeq.core.Viz
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.rotate
 import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -45,14 +50,15 @@ import kotlin.math.sin
  * sharpness from the highs); touching it morphs it into a circle that works as a dial for the Space amount.
  */
 @Composable
-fun SpaceDial(size: Dp, value: Int, label: String, processing: Boolean, onValue: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun SpaceDial(size: Dp, value: Int, label: String, ui: UiSettings, processing: Boolean, onValue: (Int) -> Unit, modifier: Modifier = Modifier) {
     val a = LocalAccent.current
     val view = LocalView.current
     val current by rememberUpdatedState(value)
     var touching by remember { mutableStateOf(false) }
     val t by animateFloatAsState(if (touching) 1f else 0f, spring(dampingRatio = .55f, stiffness = Spring.StiffnessMediumLow), label = "dialMorph")
     val tick = remember { mutableLongStateOf(0L) }
-    val st = remember { floatArrayOf(.18f, .0f, 0f, 0f, 0f) } // depth, sharp, rotation, ghost rotation, scale pulse
+    val st = remember { floatArrayOf(.18f, .0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) } // depth, sharp, rotation, ghost rotation, scale pulse, smoothed rms, bass, mid, high
+    val cfg by rememberUpdatedState(ui)
     val notePath = remember { PathParser().parsePathString("M18 54V10l30-7v44").toPath() }
 
     LaunchedEffect(processing) {
@@ -60,15 +66,22 @@ fun SpaceDial(size: Dp, value: Int, label: String, processing: Boolean, onValue:
         while (isActive) {
             val now = withFrameNanos { it }
             val dt = ((now - last) / 1e9f).coerceAtMost(.05f); last = now
+            val c = cfg
+            val amp = c.amplitude
+            val sp = c.speed
             val f = Viz.frame.value
-            val live = processing
-            val targetDepth = if (live) .15f + .18f * f.rms + .12f * f.bass else .18f
-            val targetSharp = if (live) f.high.coerceIn(0f, 1f) else 0f
-            st[0] += (targetDepth - st[0]) * (1f - Math.pow(.0001, dt.toDouble()).toFloat())
-            st[1] += (targetSharp - st[1]) * (1f - Math.pow(.001, dt.toDouble()).toFloat())
-            val speed = if (live) 8f + 90f * f.mid + 30f * f.bass else 5f
-            st[2] += speed * dt; st[3] -= speed * .6f * dt
-            st[4] += ((if (live) f.bass else 0f) - st[4]) * .25f
+            val live = processing && amp > 0f
+            // attack ~ 0.18 s, release ~ 0.45 s (stretched when the speed is lowered) so the shape follows the music without twitching
+            val at = .18f / sp; val rl = .45f / sp
+            st[5] = Envelope.step(st[5], if (live) f.rms else 0f, dt, at, rl)
+            st[6] = Envelope.step(st[6], if (live) f.bass else 0f, dt, at, rl)
+            st[7] = Envelope.step(st[7], if (live) f.mid else 0f, dt, at * 1.5f, rl * 1.5f)
+            st[8] = Envelope.step(st[8], if (live) f.high.coerceIn(0f, 1f) else 0f, dt, at * 1.5f, rl * 1.5f)
+            st[0] = .15f + amp * (.14f * st[5] + .1f * st[6])
+            st[1] = amp * .6f * st[8]
+            val speed = (3f + amp * (14f * st[7] + 8f * st[6])) * sp
+            st[2] += speed * dt; st[3] -= speed * .5f * dt
+            st[4] = amp * .5f * st[6]
             tick.longValue = now
         }
     }
@@ -113,10 +126,11 @@ fun SpaceDial(size: Dp, value: Int, label: String, processing: Boolean, onValue:
         val c = Offset(w / 2f, w / 2f)
         val r = w / 2f * .88f
         val poly = CookieShape.polygon(st[0], st[1])
-        val big = CookieShape.cubicsToPath(CookieShape.morphed(poly, t), c.x, c.y, r * (1f + .05f * st[4]), st[2] * (1f - t))
+        val big = CookieShape.cubicsToPath(CookieShape.morphed(poly, t), c.x, c.y, r * (1f + .04f * st[4]), st[2] * (1f - t))
         drawPath(big, a.container)
         val ghost = CookieShape.cubicsToPath(CookieShape.morphed(CookieShape.polygon(st[0] * 1.2f, st[1]), t), c.x, c.y, r * .8f, st[3] * (1f - t))
-        drawPath(ghost, a.primary.copy(alpha = .16f))
+        drawPath(ghost, a.primary.copy(alpha = .12f))
+        drawIndicator(ui.indicator, value / 100f, c, r, w, big, st[2] * (1f - t), t, a)
         // music note
         val ns = w / 340f
         translate(c.x - 24f * ns, c.y - 30f * ns) {
@@ -132,6 +146,41 @@ fun SpaceDial(size: Dp, value: Int, label: String, processing: Boolean, onValue:
             val th = value * 3.6f * PI.toFloat() / 180f
             val hr = r
             drawCircle(a.primary.copy(alpha = t), 11f * (w / 340f) * (.6f + .4f * t), Offset(c.x + hr * sin(th), c.y - hr * cos(th)))
+        }
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawIndicator(
+    style: Int, amount: Float, c: Offset, r: Float, w: Float, shape: Path, rot: Float, morph: Float, a: Accent,
+) {
+    val u = w / 340f
+    when (style) {
+        0 -> { // thin progress arc just outside the shape
+            val ar = w / 2f * .975f
+            val sw = Stroke(3.5f * u, cap = StrokeCap.Round)
+            val tl = Offset(c.x - ar, c.y - ar); val sz = Size(ar * 2, ar * 2)
+            drawArc(a.primary.copy(alpha = .18f), 0f, 360f, false, tl, sz, style = sw)
+            if (amount > 0f) drawArc(a.primary, -90f, 360f * amount, false, tl, sz, style = sw)
+        }
+        1 -> { // notch on the rim
+            val th = Math.toRadians((amount * 360.0))
+            val i0 = r * .90f; val i1 = r * 1.07f
+            drawLine(a.primary, Offset(c.x + i0 * sin(th).toFloat(), c.y - i0 * cos(th).toFloat()), Offset(c.x + i1 * sin(th).toFloat(), c.y - i1 * cos(th).toFloat()), 5f * u, StrokeCap.Round)
+        }
+        2 -> clipPath(shape) { // inner fill level, bottom up
+            val top = c.y + r - 2f * r * amount
+            drawRect(a.primary.copy(alpha = .30f), Offset(c.x - r * 1.2f, top), Size(r * 2.4f, c.y + r * 1.2f - top))
+        }
+        else -> { // lobe tips lit up to the amount
+            val n = CookieShape.LOBES
+            for (i in 0 until n) {
+                val deg = rot + i * 360f / n
+                val frac = ((((deg + 90f) % 360f) + 360f) % 360f) / 360f // clockwise from the top
+                val th = Math.toRadians(deg.toDouble())
+                val rr = r * (1f - .1f * morph) * 1.0f
+                val lit = frac <= amount
+                drawCircle(if (lit) a.primary else a.primary.copy(alpha = .22f), (if (lit) 7f else 5f) * u, Offset(c.x + rr * cos(th).toFloat(), c.y + rr * sin(th).toFloat()))
+            }
         }
     }
 }

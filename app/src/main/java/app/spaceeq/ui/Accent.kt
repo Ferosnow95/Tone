@@ -52,6 +52,32 @@ object Accents {
         return Accent(hsl(h, .72f, .68f), hsl(h, .8f, .12f), hsl(h, .5f, .2f), hsl(h, .18f, .055f), hsl(h, .14f, .1f), hsl(h, .12f, .14f), hsl(h, .1f, .9f), hsl(h, .08f, .72f), hsl(h, .08f, .3f))
     }
 
+    private fun fromHueRaw(h: Float, sat: Float = 1f): Accent = Accent(
+        hsl(h, .72f * sat, .68f), hsl(h, .8f * sat, .12f), hsl(h, .5f * sat, .2f), hsl(h, .18f * sat, .055f), hsl(h, .14f * sat, .1f),
+        hsl(h, .12f * sat, .14f), hsl(h, .1f * sat, .9f), hsl(h, .08f * sat, .72f), hsl(h, .08f * sat, .3f),
+    )
+
+    val THEME_NAMES = mapOf("graphite" to "Graphite", "ocean" to "Ocean", "ember" to "Ember", "forest" to "Forest", "violet" to "Violet", "mono" to "Mono", "system" to "System")
+
+    /** Fixed palettes for the theme picker; "system" is resolved from Material You colours by [systemAccent]. */
+    fun theme(id: String): Accent = when (id) {
+        "ocean" -> fromHueRaw(205f)
+        "ember" -> fromHueRaw(18f)
+        "forest" -> fromHueRaw(140f)
+        "violet" -> fromHueRaw(268f)
+        "mono" -> fromHueRaw(0f, 0f)
+        else -> NEUTRAL
+    }
+
+    fun systemAccent(ctx: Context): Accent? {
+        if (android.os.Build.VERSION.SDK_INT < 31) return null
+        val c = androidx.compose.material3.dynamicDarkColorScheme(ctx)
+        return Accent(c.primary, c.onPrimary, c.primaryContainer, c.background, c.surfaceContainer, c.surfaceContainerHigh, c.onSurface, c.onSurfaceVariant, c.outline)
+    }
+
+    /** True when [a] is the neutral "no colour found" result, so the theme should be used instead. */
+    fun isNeutral(a: Accent) = a === NEUTRAL
+
     fun forPackage(ctx: Context, pkg: String?): Accent {
         if (pkg == null) return NEUTRAL
         MAP[pkg]?.let { return it }

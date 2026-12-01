@@ -154,7 +154,10 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         slots.forEachIndexed { i, s ->
             s.fx?.let { fx ->
                 if (changed("${s.name}.enabled", wanted[i].toString(), force)) {
-                    val r = runCatching { fx.setEnabled(wanted[i]) }.getOrDefault(-999)
+                    var r = runCatching { fx.setEnabled(wanted[i]) }.getOrDefault(-999)
+                    // -5 (invalid operation) on a brand-new session means the mixer has not wired the effect in yet; two short retries avoid the repair cycle
+                    var tries = 0
+                    while (r == -5 && wanted[i] && tries < 2) { tries++; Thread.sleep(70); r = runCatching { fx.setEnabled(true) }.getOrDefault(-999) }
                     lastEnableRc[i] = r
                     val en = runCatching { fx.enabled }.getOrNull()
                     if (r != AudioEffect.SUCCESS) notes += "${s.name} enable=$r" else last["${s.name}.enabled"] = wanted[i].toString()

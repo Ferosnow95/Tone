@@ -16,6 +16,10 @@ class Prefs(ctx: Context) {
 
     var ddcDevices: String? get() = sp.getString("ddc_devices", null); set(v) { sp.edit().putString("ddc_devices", v).apply() }
 
+    var uiSettings: String? get() = sp.getString("ui_settings", null); set(v) { sp.edit().putString("ui_settings", v).apply() }
+    var appOverrides: String? get() = sp.getString("app_overrides", null); set(v) { sp.edit().putString("app_overrides", v).apply() }
+    var appsSeen: String? get() = sp.getString("apps_seen", null); set(v) { sp.edit().putString("apps_seen", v).apply() }
+
     fun loadProfiles(): Map<DeviceClass, Profile> = DeviceClass.entries.associateWith { c ->
         runCatching { ProfileJson.fromJson(JSONObject(sp.getString("profile_${c.name}", null) ?: error("none"))) }
             .getOrElse { if (c == DeviceClass.SPEAKER) defaultSpeaker() else Profile() }

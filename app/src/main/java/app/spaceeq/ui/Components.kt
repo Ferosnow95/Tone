@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 val LocalAccent = compositionLocalOf { Accents.NEUTRAL }
+val LocalOpenSettings = compositionLocalOf<() -> Unit> { {} }
 
 @Composable
 fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
@@ -143,6 +144,7 @@ object Icons24 {
     const val SPACE = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 4a5 5 0 1 1 0 10 5 5 0 0 1 0-10z"
     const val TONE = "M4 18V6M9 18v-8M14 18V9M19 18v-5"
     const val PIPELINE = "M5 6h4v4H5zM15 14h4v4h-4zM9 8h4v8h2"
+    const val SETTINGS = "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4"
     const val REFRESH = "M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"
     const val WARNING = "M12 4L2.5 20h19zM12 10v4.5M12 17.2v.1"
 }
@@ -180,4 +182,8 @@ fun ChipFlow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 
 /** Bottom padding that keeps scrolling content clear of the floating nav pill: pill 68 dp + margin 18 dp + a gap, plus the system navigation bar. */
 @Composable
-fun navClearance(): Dp = 68.dp + 18.dp + 24.dp + androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars.asPaddingValues().calculateBottomPadding()
+fun navClearance(): Dp = 68.dp + 18.dp + 24.dp + LocalDockExtra.current + androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars.asPaddingValues().calculateBottomPadding()
+
+/** Extra height the nav pill takes while it shows the live curve (Tone and Space); screens add it to their bottom padding. */
+val LocalDockExtra = androidx.compose.runtime.compositionLocalOf { 0.dp }
+val DOCK_CURVE_HEIGHT = 150.dp

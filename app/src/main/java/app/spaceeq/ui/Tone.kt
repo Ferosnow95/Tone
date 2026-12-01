@@ -92,16 +92,28 @@ fun ToneScreen(chip: String?) {
             Card { HeaderSwitch("Tone effects", sw.tone, { Engine.setToggle(Toggle.TONE, it) }, "Master switch for everything on this screen") }
             Card(Modifier.alpha(if (sw.autoEqOn) 1f else .55f)) {
                 HeaderSwitch("AutoEQ", sw.autoeq, { Engine.setToggle(Toggle.AUTOEQ, it) }, if (sw.tone) "Headphone correction, under your own curve" else "Held off by the Tone switch")
-                Text(if (route.cls == DeviceClass.HEADPHONES) "Output now: ${route.name}" else "Output now: ${route.name}. A profile is applied only on the headphones it is assigned to.", color = a.muted, fontSize = 13.sp)
+                val headphones = route.cls == DeviceClass.HEADPHONES
+                val status = when {
+                    auto != null -> "Applied: ${auto!!.profile.label} on ${route.name}"
+                    headphones -> "No profile for ${route.name}"
+                    saved.isNotEmpty() -> "Output is ${route.name}. " + saved.values.joinToString("; ") { "Assigned to ${it.deviceName} \u2014 not connected" }
+                    else -> "Output is ${route.name}"
+                }
+                Text(status, color = if (auto != null) a.primary else a.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                if (headphones && auto == null) ChipFlow { PresetChip("Pick a profile for ${route.name}", false) { pickFor = DeviceChoice(route.key, route.name, "") } }
                 if (saved.isEmpty()) Text("No profiles yet", color = a.text, fontSize = 16.sp)
                 saved.values.forEach { d ->
                     val live = auto?.key == d.key
                     Column(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).background(a.surfaceHigh).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("${d.deviceName}${if (live) " · active" else ""}", color = a.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("${d.deviceName} \u00b7 ${if (live) "applied" else "not connected"}", color = a.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         Text("${d.profile.label} · ${d.profile.source} · preamp ${Fmt.db1(d.profile.preampDb)}", color = a.muted, fontSize = 12.sp)
                         ChipFlow {
                             PresetChip("Edit", false) { editKey = d.key }
                             PresetChip("Change", false) { pickFor = DeviceChoice(d.key, d.deviceName, "") }
+                            if (headphones && !live && auto == null) {
+                                PresetChip("Assign to ${route.name}", false) { Engine.assignAutoEq(d.profile, route.key, route.name) }
+                                PresetChip("Move to ${route.name}", false) { Engine.assignAutoEq(d.profile, route.key, route.name); Engine.assignAutoEq(null, d.key, d.deviceName) }
+                            }
                             PresetChip("Remove", false) { Engine.assignAutoEq(null, d.key, d.deviceName) }
                         }
                     }

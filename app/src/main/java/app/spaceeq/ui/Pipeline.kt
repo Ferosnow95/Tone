@@ -89,6 +89,7 @@ fun PipelineScreen(chip: String?) {
             Text("Playing now", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
             if (players.isEmpty()) Node("Nothing playing", "Waiting for audio", null)
             players.forEach { p -> Node(p.label, listOfNotNull(p.session?.let { "Session $it" } ?: "no session yet", p.sampleRate?.let { "%.1f kHz".format(it / 1000f) }).joinToString(" · "), p) }
+            AppsCard()
         }, right = {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(a.container).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

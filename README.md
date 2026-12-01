@@ -54,3 +54,11 @@ All of it runs inside the existing per-session DynamicsProcessing; nothing new i
 - **Font.** Google Sans Flex (SIL OFL 1.1, `licenses/GoogleSansFlex-OFL.txt`), bundled as a variable font.
 
 Every new parameter write is recorded in the event log and the diagnostics export; the Pipeline diagram shows the new stages. The app now needs the INTERNET permission, used only for the AutoEq download.
+
+## 0.2.3
+
+- AutoEQ status on the Tone screen (applied / assigned elsewhere / no profile for the current output) with one-tap assign or pick; the event log notes outputs without a profile.
+- Slider and AutoEQ editor edits preview live and reach the audio engine at most every 150 ms (and on release).
+- Per-app switches (Settings and Pipeline): media apps on by default; communication, notification and alarm audio and apps like WhatsApp, Messages, Phone, Meet and Teams off. Switching an app off releases its chains.
+- Live response curve docked in the floating nav on Space and Tone: summed pre-EQ, post-EQ and preamp, reverb and virtualizer as overlays.
+- Settings (gear on Home): hero shape motion intensity, speed, size, reduce motion, amount indicator style (arc, notch, fill, lobes), match-playing-app colours and a theme picker (Graphite, Ocean, Ember, Forest, Violet, Mono, System).

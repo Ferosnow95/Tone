@@ -31,7 +31,7 @@ data class Conflict(val holderPkg: String, val holderPid: Int, val effect: Strin
 data class OutputInfo(val route: RouteInfo, val mixerRate: Int?, val codec: String?)
 data class SamsungInfo(val dolby: Boolean?, val soundAliveActive: Boolean?, val dolbyProfile: Int?)
 
-private data class Player(val pkg: String, val uid: Int, val session: Int?, val usageOk: Boolean, val fp: Fingerprint?)
+private data class Player(val pkg: String, val uid: Int, val session: Int?, val usageOk: Boolean, val fp: Fingerprint?, val usage: String = "?")
 
 /** Discovery, effect chains, re-assert logic and live status for the whole app. */
 object Engine {
@@ -88,9 +88,14 @@ object Engine {
     private val reassertSignal = Channel<Unit>(Channel.CONFLATED)
     private val pending = ConcurrentHashMap<Int, MutableSet<String>>()   // session (-1 = all) -> reasons
 
+    val ui = MutableStateFlow(UiSettings())
+    fun setUi(f: (UiSettings) -> UiSettings) { val n = f(ui.value); ui.value = n; prefs.uiSettings = n.toJson() }
+
     fun init(ctx: Context) {
         app = ctx.applicationContext
         prefs = Prefs(app)
+        ui.value = UiSettings.fromJson(prefs.uiSettings)
+        appOverrides.value = AppPolicy.overridesFromJson(prefs.appOverrides); seenApps.value = AppPolicy.seenFromJson(prefs.appsSeen)
         autoEqRepo = AutoEqRepo(app); ddcRepo = DdcRepo(app)
         ddcSaved.value = DdcStore.fromJson(prefs.ddcDevices)
         autoEqSaved.value = AutoEqStore.fromJson(prefs.autoEq)
@@ -138,8 +143,20 @@ object Engine {
         val next = f(cur.profile)
         if (next == cur.profile) return
         autoEqSaved.value = autoEqSaved.value + (key to cur.copy(profile = next))
-        saveAutoEq(); recomputeActive()
-        if (Diag.verbose.value) ReassertLog.add("autoeq", null, null, "AutoEQ edited (${cur.deviceName})", "preamp ${"%.1f".format(next.preampDb)} dB, ${next.filters.size} filters")
+        recomputeActive()
+        editedKey = key
+        editCommit.poke()
+    }
+
+    @Volatile private var editedKey: String? = null
+    private var lastEditLogAt = 0L
+    /** Storage, effect writes and the log line run at most every 150 ms while a slider moves; the UI follows every step. */
+    private val editCommit = Throttle(scope, 150) {
+        saveAutoEq()
+        val now = System.currentTimeMillis()
+        editedKey?.let { k -> autoEqSaved.value[k]?.let { d ->
+            if (now - lastEditLogAt > 1500) { lastEditLogAt = now; ReassertLog.add("autoeq", null, null, "AutoEQ edited (${d.deviceName})", "preamp ${"%.1f".format(d.profile.preampDb)} dB, ${d.profile.filters.size} filters") }
+        } }
         requestReassert(null, "autoeq edited")
     }
 
@@ -245,8 +262,16 @@ object Engine {
         val next = if (f0.style == old.style && (f0.space != old.space || f0.tone != old.tone)) f0.copy(style = null) else f0
         if (Diag.verbose.value && next != old) Diag.onChange(old, next, cls)
         profiles.value = profiles.value + (cls to next)
-        prefs.saveProfile(cls, next)
         recomputeActive()
+        // the UI and the plan follow every step; storage and the effect writes run at most every 150 ms
+        synchronized(dirtyClasses) { dirtyClasses += cls }
+        commit.poke()
+    }
+
+    private val dirtyClasses = HashSet<DeviceClass>()
+    private val commit = Throttle(scope, 150) {
+        val cs = synchronized(dirtyClasses) { dirtyClasses.toList().also { dirtyClasses.clear() } }
+        for (c in cs) profiles.value[c]?.let { prefs.saveProfile(c, it) }
         requestReassert(null, "settings changed")
     }
 
@@ -261,6 +286,7 @@ object Engine {
     fun onSessionBroadcast(open: Boolean, pkg: String, session: Int) {
         if (session <= 0) return
         if (SessionFilter.isSystemPkg(pkg) || session in systemSessions) { noteSystemSkip(session, pkg, null); return }
+        if (!appAllowed(pkg)) { if (skipLogged.add("app|$pkg|$session")) ReassertLog.add("skip", session, pkg, "app switched off"); return }
         if (open) broadcastSessions[session] = pkg else broadcastSessions.remove(session)
         ReassertLog.add(if (open) "OPEN" else "CLOSE", session, pkg, "session broadcast")
         scope.launch {
@@ -304,7 +330,9 @@ object Engine {
         if (r == route.value) return
         route.value = r; recomputeActive()
         ReassertLog.add("route", null, null, "output now ${r.kind}: ${r.name}")
-        autoEq.value?.let { ReassertLog.add("autoeq", null, null, "AutoEQ switched to ${it.profile.label}", "device ${r.name}") }
+        val ae = autoEq.value
+        if (ae != null) ReassertLog.add("autoeq", null, null, "AutoEQ switched to ${ae.profile.label}", "device ${r.name}")
+        else if (r.cls == DeviceClass.HEADPHONES) ReassertLog.add("autoeq", null, null, "AutoEQ: no profile for ${r.name}", "${autoEqSaved.value.size} saved for other outputs")
         requestReassert(null, "route change")
         scope.launch { delay(NEW_SESSION_DEBOUNCE_MS); requestReassert(null, "route settled") }
         requestPoll()
@@ -380,7 +408,7 @@ object Engine {
             t.tracks.filter { it.active && it.session > 0 && it.uid != null && it.uid != myUid }.forEach { tr ->
                 if (SessionFilter.isSystem(tr.uid, null)) { noteSystemSkip(tr.session, pkgForUid(tr.uid!!), tr.uid); return@forEach }
                 val cfg = cfgs.firstOrNull { it.uid == tr.uid }
-                add(Player(pkgForUid(tr.uid!!), tr.uid, tr.session, cfg == null || usageOk(cfg.usage), FingerprintParse.forSession(afd, tr.session)))
+                add(Player(pkgForUid(tr.uid!!), tr.uid, tr.session, cfg == null || usageOk(cfg.usage), FingerprintParse.forSession(afd, tr.session), cfg?.usage ?: "?"))
             }
         }
         // playbacks the flinger table did not explain: API session id, or the app's broadcast session
@@ -392,12 +420,45 @@ object Engine {
             val pkg = pkgForUid(uid)
             if (SessionFilter.isSystem(uid, pkg)) { noteSystemSkip(sess, pkg, uid); continue }
             val s = sess ?: broadcastSessions.entries.firstOrNull { it.value == pkg }?.key
-            add(Player(pkg, uid, s, usageOk(usage), s?.let { sid -> afd?.let { FingerprintParse.forSession(it, sid) } }))
+            add(Player(pkg, uid, s, usageOk(usage), s?.let { sid -> afd?.let { FingerprintParse.forSession(it, sid) } }, usage))
         }
-        val list = found.values.filter { it.usageOk && !SessionFilter.isSystem(it.uid, it.pkg).also { sys -> if (sys) noteSystemSkip(it.session, it.pkg, it.uid) } }
+        found.values.forEach { if (!SessionFilter.isSystem(it.uid, it.pkg)) noteSeen(it.pkg, it.usage) }
+        val list = found.values.filter { it.usageOk && appAllowed(it.pkg, it.usage) && !SessionFilter.isSystem(it.uid, it.pkg).also { sys -> if (sys) noteSystemSkip(it.session, it.pkg, it.uid) } }
         if (afd != null && pollCount++ % 5 == 0) refreshSideInfo(afd, afText)
         lock.withLock { reconcile(list, afd) }
     }
+
+    // ------------------------------------------------------------ per-app switches
+
+    val appOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val seenApps = MutableStateFlow<Map<String, SeenApp>>(emptyMap())
+    private var seenSavedAt = 0L
+
+    fun appAllowed(pkg: String, usage: String? = null) = AppPolicy.allowed(pkg, appOverrides.value, usage ?: seenApps.value[pkg]?.usage)
+
+    private fun noteSeen(pkg: String, usage: String) {
+        val old = seenApps.value[pkg]
+        val now = System.currentTimeMillis()
+        if (old != null && old.usage == usage && now - old.lastSeen < 60_000) return
+        seenApps.value = seenApps.value + (pkg to SeenApp(pkg, usage, now))
+        if (now - seenSavedAt > 5_000 || old == null) { seenSavedAt = now; prefs.appsSeen = AppPolicy.seenToJson(seenApps.value) }
+    }
+
+    /** Switches effects for one app; switching off releases its chains at once. */
+    fun setAppEnabled(pkg: String, on: Boolean) {
+        appOverrides.value = appOverrides.value + (pkg to on)
+        prefs.appOverrides = AppPolicy.overridesToJson(appOverrides.value)
+        ReassertLog.add("app", null, pkg, "effects ${if (on) "on" else "off"} for ${label(pkg)}")
+        if (!on) scope.launch {
+            lock.withLock {
+                for (c in chains.values.toList()) if (c.pkg == pkg) { c.release(); chains.remove(c.session); holders.remove(c.session); ReassertLog.add("release", c.session, pkg, "app switched off") }
+                chainActive.value = chains.values.any { it.anyCreated }
+            }
+            requestPoll()
+        } else requestPoll()
+    }
+
+    fun appLabel(pkg: String) = label(pkg)
 
     private val skipLogged = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Sessions seen from system clients; any chain on one of them is released. */
@@ -430,9 +491,9 @@ object Engine {
         val targetIds = targets.map { it.session!! }.toSet()
 
         // chains that ended up on a system session (any earlier path) are released at once
-        for (c in chains.values.toList()) if (c.session in systemSessions || SessionFilter.isSystemPkg(c.pkg)) {
+        for (c in chains.values.toList()) if (c.session in systemSessions || SessionFilter.isSystemPkg(c.pkg) || !appAllowed(c.pkg)) {
             c.release(); chains.remove(c.session); holders.remove(c.session)
-            ReassertLog.add("release", c.session, c.pkg, "system session, effects removed")
+            ReassertLog.add("release", c.session, c.pkg, "system or switched-off app, effects removed")
         }
         // existing chains: reopen, hand over to the grace timer, or expire
         for (c in chains.values.toList()) {

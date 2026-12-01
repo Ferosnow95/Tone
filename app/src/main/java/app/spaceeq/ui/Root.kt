@@ -85,7 +85,11 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
     val route by Engine.route.collectAsState()
     val players by Engine.players.collectAsState()
     val enabled by Engine.enabled.collectAsState()
-    val target = if (!enabled) Accents.NEUTRAL else Accents.forPackage(ctx, app)
+    val ui by Engine.ui.collectAsState()
+    val base = remember(ui.theme) { if (ui.theme == "system") Accents.systemAccent(ctx) ?: Accents.NEUTRAL else Accents.theme(ui.theme) }
+    val matched = if (enabled && ui.matchApp && app != null) Accents.forPackage(ctx, app).takeUnless { Accents.isNeutral(it) } else null
+    val target = matched ?: base
+    var settings by rememberSaveable { mutableStateOf(false) }
     val a = animateAccent(target)
     var tab by rememberSaveable { mutableIntStateOf(startTab) }
     var setup by remember { mutableStateOf(!Engine.prefs.setupDone) }
@@ -100,8 +104,9 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
     val chip = "${if (enabled) label ?: "Idle" else "Off"} · ${route.name}"
 
     val wide = isTwoPane()
+    val dockOn = (if (wide) (if (tab == 0) 2 else tab) else tab).let { it == 1 || it == 2 }
     MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), typography = remember { toneTypography() }) {
-        CompositionLocalProvider(LocalAccent provides a, LocalTextStyle provides LocalTextStyle.current.merge(TextStyle(fontFamily = GoogleSansFlex))) {
+        CompositionLocalProvider(LocalDockExtra provides (if (dockOn) DOCK_CURVE_HEIGHT else 0.dp), LocalAccent provides a, LocalOpenSettings provides { settings = true }, LocalTextStyle provides LocalTextStyle.current.merge(TextStyle(fontFamily = GoogleSansFlex))) {
             if (setup) {
                 SetupScreen(requestNotifications) { Engine.prefs.setupDone = true; setup = false }
             } else {
@@ -133,13 +138,16 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
                                 Spacer(Modifier.weight(.42f))
                                 Box(Modifier.weight(.58f).fillMaxHeight()) {
                                     if (right == 3) PipelineFab(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 98.dp))
-                                    FloatingNav(right, { tab = it }, layer, Modifier.align(Alignment.BottomCenter), listOf(1, 2, 3))
+                                    FloatingNav(right, { tab = it }, layer, Modifier.align(Alignment.BottomCenter), listOf(1, 2, 3), dockOn)
                                 }
                             }
                         }
                     } else {
                         if (tab == 3) PipelineFab(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 98.dp))
-                        FloatingNav(tab, { tab = it }, layer, Modifier.align(Alignment.BottomCenter))
+                        FloatingNav(tab, { tab = it }, layer, Modifier.align(Alignment.BottomCenter), dock = dockOn)
+                    }
+                    androidx.compose.animation.AnimatedVisibility(settings, enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 8 }, exit = androidx.compose.animation.fadeOut()) {
+                        SettingsScreen { settings = false }
                     }
                 }
             }
@@ -149,12 +157,15 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
 
 /** Semi-transparent pill that blurs whatever scrolls behind it (RenderEffect blur on API 31+, a plain scrim before that). */
 @Composable
-private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, backdrop: GraphicsLayer, modifier: Modifier, shown: List<Int> = TABS.indices.toList()) {
+private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, backdrop: GraphicsLayer, modifier: Modifier, shown: List<Int> = TABS.indices.toList(), dock: Boolean = false) {
     val a = LocalAccent.current
     val shape = RoundedCornerShape(34.dp)
     var pos by remember { mutableStateOf(Offset.Zero) }
+    // the pill grows upward with a spring while the live curve is docked in it
+    val extra by androidx.compose.animation.core.animateDpAsState(if (dock) DOCK_CURVE_HEIGHT else 0.dp,
+        androidx.compose.animation.core.spring(dampingRatio = .82f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow), label = "dock")
     Box(
-        modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 18.dp).widthIn(max = 520.dp).fillMaxWidth().height(68.dp)
+        modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 18.dp).widthIn(max = 520.dp).fillMaxWidth().height(68.dp + extra)
             .onGloballyPositioned { pos = it.positionInRoot() }
             .clip(shape).border(1.dp, Color.White.copy(alpha = .09f), shape),
     ) {
@@ -166,7 +177,9 @@ private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, backdrop: GraphicsLayer,
                     drawRect(a.surface.copy(alpha = if (Build.VERSION.SDK_INT >= 31) .55f else .9f))
                 },
         )
-        Row(Modifier.matchParentSize().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
+        if (extra > 4.dp) DockCurve(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(DOCK_CURVE_HEIGHT).padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)
+            .graphicsLayer { alpha = (extra / DOCK_CURVE_HEIGHT).coerceIn(0f, 1f) })
+        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(68.dp).padding(horizontal = 6.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
             TABS.forEachIndexed { i, (name, icon) ->
                 if (i !in shown) return@forEachIndexed
                 val sel = i == tab
