@@ -43,6 +43,8 @@ object Engine {
     const val COALESCE_MS = 100L
     private const val WATCHDOG_MS = 3_000L
     const val MIN_INTERNAL_MS = 300L
+    /** Reasons that never re-push unchanged parameters to a live effect. */
+    private val SOFT_REASONS = setOf("settings changed", "playback config changed", "OPEN broadcast", "session active again", "create retry")
     private val INTERNAL = listOf("enable lost", "control lost", "watchdog", "not enabled (self)")
 
     private lateinit var app: Context
@@ -320,7 +322,6 @@ object Engine {
             // Track changes and thread hops show up here first: look immediately and re-check what we hold.
             scope.launch { runCatching { fastAttach(null, "playback callback") } }
             requestPoll()
-            if (chains.isNotEmpty()) requestReassert(null, "playback config changed")
         }
     }
 
@@ -411,8 +412,10 @@ object Engine {
         afd?.threads?.forEach { t ->
             t.tracks.filter { it.active && it.session > 0 && it.uid != null && it.uid != myUid }.forEach { tr ->
                 if (SessionFilter.isSystem(tr.uid, null)) { noteSystemSkip(tr.session, pkgForUid(tr.uid!!), tr.uid); return@forEach }
-                val cfg = cfgs.firstOrNull { it.uid == tr.uid }
-                add(Player(pkgForUid(tr.uid!!), tr.uid, tr.session, cfg == null || usageOk(cfg.usage), FingerprintParse.forSession(afd, tr.session), cfg?.usage ?: "?"))
+                val cfg = cfgs.firstOrNull { it.uid == tr.uid && it.session == tr.session } ?: cfgs.firstOrNull { it.uid == tr.uid }
+                val apiUsage = api.firstOrNull { it.uid == tr.uid && it.session == tr.session }?.usage ?: api.firstOrNull { it.uid == tr.uid }?.usage
+                val usage = cfg?.usage ?: apiUsage?.let { Parsers.usageName(it.toString()) } ?: "?"
+                add(Player(pkgForUid(tr.uid!!), tr.uid, tr.session, cfg == null || usageOk(cfg.usage), FingerprintParse.forSession(afd, tr.session), usage))
             }
         }
         // playbacks the flinger table did not explain: API session id, or the app's broadcast session
@@ -429,6 +432,7 @@ object Engine {
         found.values.forEach { if (!SessionFilter.isSystem(it.uid, it.pkg)) noteSeen(it.pkg, it.usage) }
         val list = found.values.filter { it.usageOk && appAllowed(it.pkg, it.usage) && !SessionFilter.isSystem(it.uid, it.pkg).also { sys -> if (sys) noteSystemSkip(it.session, it.pkg, it.uid) } }
         if (afd != null && pollCount++ % 5 == 0) refreshSideInfo(afd, afText)
+        mediaSessionPkgs(list.filter { it.session != null && it.session !in chains && attachCandidate(it.uid, it.pkg, it.usage) }.map { it.pkg })
         lock.withLock { reconcile(list, afd) }
     }
 
@@ -483,6 +487,49 @@ object Engine {
         } else lastCodec = null
     }
 
+    // ------------------------------------------------------------ who gets a new chain
+
+    @Volatile private var mediaPkgs: Set<String>? = null
+    @Volatile private var mediaPkgsAt = 0L
+    private val DEFAULT_OFF = listOf("weclient", "googlequicksearchbox", "audioplayer")
+
+    private fun isDefaultOff(pkg: String) = DEFAULT_OFF.any { pkg.contains(it) } || pkg == "android" || pkg.startsWith("com.samsung.") && pkg !in setOf("com.samsung.android.app.musicplayer", "com.sec.android.app.music")
+
+    /** Cheap pre-check: a regular app with a media-like usage, no explicit switch and not on the default-off list. */
+    private fun attachCandidate(uid: Int, pkg: String, usage: String): Boolean =
+        (usage == "USAGE_MEDIA" || usage == "USAGE_UNKNOWN") && appOverrides.value[pkg] == null && !isDefaultOff(pkg) && !SessionFilter.isSystem(uid, pkg)
+
+    /** Refreshes the set of packages that hold a MediaSession when one of [pkgs] is missing from it. */
+    private suspend fun mediaSessionPkgs(pkgs: Collection<String>) {
+        if (pkgs.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val cur = mediaPkgs
+        if (cur != null && pkgs.all { it in cur } && now - mediaPkgsAt < 10_000) return
+        if (now - mediaPkgsAt < 1_000) return
+        mediaPkgsAt = now
+        val viaApi = runCatching { (app.getSystemService(Context.MEDIA_SESSION_SERVICE) as android.media.session.MediaSessionManager).getActiveSessions(null).map { it.packageName }.toSet() }.getOrNull()
+        mediaPkgs = viaApi ?: if (Shell.ready) {
+            val out = Shell.exec("dumpsys media_session").out
+            Regex("""(?m)^\s*package=(\S+)""").findAll(out).map { it.groupValues[1] }.toSet()
+        } else null
+    }
+
+    /** True when a new chain may be built for this session; logs the reason once when it may not. */
+    private fun canAttach(uid: Int, pkg: String, usage: String, session: Int?): Boolean {
+        fun no(why: String): Boolean { if (skipLogged.add("attach|$pkg|$why")) ReassertLog.add("skip", session, pkg, why, "uid $uid, usage $usage"); return false }
+        if (SessionFilter.isSystem(uid, pkg)) return no("system client")
+        val o = appOverrides.value[pkg]
+        if (o == false) return no("app switched off")
+        val media = usage == "USAGE_MEDIA" || usage == "USAGE_GAME"
+        if (o == true) return if (media || usage == "USAGE_UNKNOWN") true else no("usage $usage")
+        if (isDefaultOff(pkg)) return no("default-off app (enable it in the per-app switches)")
+        if (!media && usage != "USAGE_UNKNOWN") return no("usage $usage")
+        if (usage == "USAGE_GAME") return true
+        val ms = mediaPkgs
+        return if (ms == null) { if (usage == "USAGE_MEDIA") true else no("usage unknown and no media session info") }
+        else if (pkg in ms) true else no("no active MediaSession")
+    }
+
     // ------------------------------------------------------------ instant attach
 
     private val latencyLogged = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
@@ -506,6 +553,12 @@ object Engine {
         afterPush(c)
         ReassertLog.add("reassert", c.session, c.pkg, "$why (immediate)", (made.map { "recreated $it" } + notes).joinToString("; "))
         logLatency(c)
+    }
+
+    /** A held chain became active again: touch nothing unless an effect is missing or disabled. Lock must be held. */
+    private fun resumeChain(c: SessionChain, why: String) {
+        val broken = c.slots.indices.any { i -> val sl = c.slots[i]; (c.wanted.getOrElse(i) { false } && (sl.fx == null || c.handleProblem(i) != null)) }
+        if (broken) pushNow(c, "session active again ($why)")
     }
 
     /** Builds a chain for [s] at once; -3 or init failures are retried every 50 ms for up to 2 s, then the normal retry path takes over. Lock must be held. */
@@ -553,22 +606,24 @@ object Engine {
         if (!enabled.value) return
         val start = System.currentTimeMillis()
         val cfgs = apiConfigs()
+        mediaSessionPkgs(cfgs.filter { it.uid >= 0 && it.uid != myUid }.map { pkgForUid(it.uid) to it }.filter { (p, c) -> attachCandidate(c.uid, p, Parsers.usageName(c.usage.toString())) }.map { it.first })
         lock.withLock {
             for (cfg in cfgs) {
                 if (cfg.uid < 0 || cfg.uid == myUid) continue
                 val pkg = pkgForUid(cfg.uid)
                 if (onlyPkg != null && pkg != onlyPkg) continue
                 val usage = Parsers.usageName(cfg.usage.toString())
-                if (!realMedia(cfg.uid, pkg, usage) || !appAllowed(pkg, usage)) continue
+                if (!realMedia(cfg.uid, pkg, usage) || !appAllowed(pkg, usage)) { if (!SessionFilter.isSystem(cfg.uid, pkg) && !isMediaUsage(usage)) canAttach(cfg.uid, pkg, usage, cfg.session); continue }
                 val s = cfg.session ?: broadcastSessions.entries.firstOrNull { it.value == pkg }?.key ?: continue
                 if (s <= 0 || s in systemSessions) continue
                 sighted.putIfAbsent(s, start)
                 val c = chains[s]
                 if (c != null) {
                     c.realMedia = true
-                    if (c.closedAt != 0L) { c.closedAt = 0; c.pkg = pkg; pushNow(c, "session active again ($why)") }
+                    if (c.closedAt != 0L) { c.closedAt = 0; c.pkg = pkg; resumeChain(c, why) }
                     continue
                 }
+                if (!canAttach(cfg.uid, pkg, usage, s)) continue
                 createChain(s, pkg, null, true, start)
             }
             chainActive.value = chains.values.any { it.anyCreated }
@@ -596,7 +651,7 @@ object Engine {
             val t = targets.firstOrNull { it.session == c.session }
             if (t != null) {
                 if (realMedia(t.uid, t.pkg, t.usage)) c.realMedia = true
-                if (c.closedAt != 0L) { c.closedAt = 0; pushNow(c, "session active again") }
+                if (c.closedAt != 0L) { c.closedAt = 0; resumeChain(c, "reconcile") }
                 c.pkg = t.pkg
                 val old = c.fingerprint
                 if (t.fp != null) {
@@ -619,6 +674,7 @@ object Engine {
             val s = t.session!!
             if (chains.containsKey(s)) continue
             val seen = firstSeen.getOrPut(s) { now }
+            if (!canAttach(t.uid, t.pkg, t.usage, s)) continue
             createChain(s, t.pkg, t.fp, realMedia(t.uid, t.pkg, t.usage), seen)
         }
         firstSeen.keys.retainAll(targetIds)
@@ -704,7 +760,7 @@ object Engine {
                     val made = c.ensure()
                     if ("Reverb" in made) probeCaps(c)
                     if (made.isNotEmpty()) Viz.refresh("recreated ${made.joinToString()}", c.session)
-                    val force = reasons.any { it != "settings changed" }
+                    val force = reasons.any { it !in SOFT_REASONS }
                     val notes = c.push(plan(), force = force)
                     scheduleRetry(c)
                     afterPush(c)
@@ -737,6 +793,8 @@ object Engine {
         lock.withLock {
             val now = System.currentTimeMillis()
             watchdogTicks++
+            val pl = plan()
+            val exp = booleanArrayOf(pl.dpOn, pl.reverb != null, pl.virt != null, pl.loudnessMb != null)
             var healthy = 0; var total = 0; var okSessions = 0; var idleSessions = 0; var badSessions = 0
             for (c in chains.values) {
                 if (c.closedAt != 0L) { idleSessions++; continue }
@@ -750,11 +808,15 @@ object Engine {
                     val fx = s.fx
                     if (fx == null) { if (s.error == null) problems += "${s.name} missing"; return@forEachIndexed }
                     total++
+                    val w = exp[i]
+                    // switched off in the profile: disabled is the healthy state; make sure the chain follows
+                    if (!w) { healthy++; if (c.wanted[i]) requestReassert(c.session, "settings changed"); return@forEachIndexed }
+                    if (!c.wanted[i]) requestReassert(c.session, "settings changed")
                     // our own change is still settling
                     if (c.recentlyTouched(i)) { healthy++; return@forEachIndexed }
                     val id = runCatching { fx.id }.getOrNull() ?: run { problems += "${s.name} dead"; needHeal = true; return@forEachIndexed }
                     // 1. our own handle, checked directly every tick (needs no Shizuku)
-                    val direct = if (c.wanted[i]) c.handleProblem(i) else null
+                    val direct = c.handleProblem(i)
                     if (direct != null) { problems += "${s.name} $direct (handle, id $id)"; needHeal = true }
                     // 2. the dump, matching only the exact held id
                     var dumpOk = true
@@ -765,10 +827,10 @@ object Engine {
                         val idNote = "held id $id, dump ids ${chk.dumpIds.ifEmpty { "none" }}"
                         when {
                             !chk.present && chk.dumpIds.isNotEmpty() -> { problems += "${s.name} held id missing from dump, other instance(s) of ours present: leak ($idNote)"; needHeal = true; dumpOk = false }
-                            !chk.present -> { if (c.wanted[i]) { problems += "${s.name} not in dump ($idNote)"; needHeal = true; dumpOk = false } }
+                            !chk.present -> { if (w) { problems += "${s.name} not in dump ($idNote)"; needHeal = true; dumpOk = false } }
                             chk.holderPid != null -> { problems += "${s.name} no control ($idNote)"; holderPid = holderPid ?: chk.holderPid; if (holderEffect.isEmpty()) holderEffect = s.name; dumpOk = false }
                             !chk.weHaveControl -> { problems += "${s.name} no control (self, $idNote)"; needHeal = true; dumpOk = false }
-                            c.wanted[i] && chk.enabled != true -> {
+                            chk.enabled != true -> {
                                 problems += "${s.name} not enabled (self, $idNote)"; needHeal = true; dumpOk = false
                                 if (c.lastEnableRc[i] == 0 && c.dumpLogged.add(id) && chk.matchedId != null)
                                     ReassertLog.add("dump", c.session, c.pkg, "${s.name} shows Enabled=n although setEnabled(true) returned 0", Parsers.effectBlock(lastAfText, chk.matchedId).take(4000))
@@ -793,7 +855,11 @@ object Engine {
                     if (needHeal) scheduleHeal(c.session)
                 }
             }
-            if (Diag.verbose.value && watchdogTicks % 20 == 0) ReassertLog.add("heartbeat", null, null, "watchdog alive: $okSessions healthy, $idleSessions session${if (idleSessions == 1) "" else "s"} idle" + (if (badSessions > 0) ", $badSessions with problems" else ""), "$healthy of $total effect handles ok; registry ${EffectRegistry.count()} live")
+            if (Diag.verbose.value && watchdogTicks % 20 == 0) ReassertLog.add("heartbeat", null, null, "watchdog alive: " + listOfNotNull(
+                okSessions.takeIf { it > 0 }?.let { "$it healthy" },
+                idleSessions.takeIf { it > 0 }?.let { "$it session${if (it == 1) "" else "s"} idle" },
+                badSessions.takeIf { it > 0 }?.let { "$it with problems" },
+            ).ifEmpty { listOf("no sessions") }.joinToString(", "), "$healthy of $total effect handles ok; registry ${EffectRegistry.count()} live")
             if (af != null) statuses(lastPlayers, af)
         }
     }

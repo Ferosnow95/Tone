@@ -210,7 +210,8 @@ object Parsers {
             if (t.startsWith("Clients:") || Regex("""^\d+ Clients:""").containsMatchIn(t)) { inClients = true; return }
             if (t.startsWith("Status Engine") || t.startsWith("Descriptor")) inClients = false
             if (inClients) { clientRe.find(t)?.let { clients += AfClient(it.groupValues[1].toInt(), it.groupValues[2].toLong(), yn(it.groupValues[3])) }; return }
-            Regex("""UUID:\s*([0-9a-fA-F-]{36})""").find(t)?.let { if (t.contains("TYPE", true)) type = it.groupValues[1].lowercase() else if (uuid == null) uuid = it.groupValues[1].lowercase() }
+            Regex("""^-?\s*TYPE:\s*([0-9a-fA-F-]{36})""").find(t)?.let { type = it.groupValues[1].lowercase() }
+            Regex("""^-?\s*UUID:\s*([0-9a-fA-F-]{36})""").find(t)?.let { if (uuid == null) uuid = it.groupValues[1].lowercase() }
             Regex("""^- name:\s*(.+)$""").find(t)?.let { if (name == null) name = it.groupValues[1].trim() }
             if (state == null) rowRe.find(t)?.let { m ->
                 val flags = m.groupValues.drop(3).filter { it.isNotEmpty() }.map { yn(it) }
