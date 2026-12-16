@@ -165,7 +165,7 @@ private fun Tiles(p: Profile, modifier: Modifier, onOpen: (Int) -> Unit, stacked
         { m -> Tile("EQ", EqMath.shapeName(p.tone), if (eOn) "${Fmt.db(maxG)} · bass ${Fmt.db(EqMath.bassDb(p.tone.bass))}" else "Off", eOn, m, { onOpen(2) }, { Engine.setToggle(Toggle.EQ, !p.switches.eq) }, !stacked) { EqArt(p.tone.gains) } },
     )
     if (stacked) Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) { tiles.forEach { it(Modifier.fillMaxWidth().heightIn(min = 104.dp)) } }
-    else Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) { tiles.forEach { it(Modifier.weight(1f).fillMaxHeight()) } }
+    else Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) { tiles.forEach { it(Modifier.weight(1f).fillMaxHeight().heightIn(min = 172.dp)) } }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)

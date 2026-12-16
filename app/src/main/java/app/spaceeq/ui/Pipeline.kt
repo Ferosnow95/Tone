@@ -70,7 +70,7 @@ fun PipelineScreen(chip: String?) {
     val stages = listOf(
         "AutoEQ" to (on && auto != null && profile.isEffective(Toggle.AUTOEQ)),
         "DDC" to (on && ddcNow != null && profile.isEffective(Toggle.DDC)),
-        "TargetCurve" to (on && toneOn && (t.target != app.spaceeq.core.TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f)),
+        "Target" to (on && toneOn && (t.target != app.spaceeq.core.TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f)),
         "EQ" to (on && profile.isEffective(Toggle.EQ)),
         "Bass" to (on && profile.isEffective(Toggle.BASS) && t.bass > 0),
         "Balance" to (on && toneOn && t.balance != 0),

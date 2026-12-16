@@ -15,6 +15,8 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
 
     /** Set when a CLOSE broadcast or a missing track starts the 15 s keep-alive; 0 while open. */
     @Volatile var closedAt = 0L
+    /** True once an active media/game track from a regular app was seen: effects are kept 20 minutes instead of 15 s. */
+    @Volatile var realMedia = false
     @Volatile var fingerprint: Fingerprint? = null
     @Volatile var holdOffUntil = 0L
     @Volatile var contested = false

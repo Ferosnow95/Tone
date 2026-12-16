@@ -36,7 +36,10 @@ private data class Player(val pkg: String, val uid: Int, val session: Int?, val 
 /** Discovery, effect chains, re-assert logic and live status for the whole app. */
 object Engine {
     const val GRACE_MS = 15_000L
-    const val NEW_SESSION_DEBOUNCE_MS = 700L
+    const val NEW_SESSION_DEBOUNCE_MS = 700L   // only used for route-settle re-assert
+    const val MEDIA_HOLD_MS = 20 * 60_000L
+    private const val FAST_RETRY_MS = 50L
+    private const val FAST_RETRY_WINDOW_MS = 2_000L
     const val COALESCE_MS = 100L
     private const val WATCHDOG_MS = 3_000L
     const val MIN_INTERNAL_MS = 300L
@@ -295,7 +298,7 @@ object Engine {
                     if (open) { c.closedAt = 0; c.pkg = pkg } else if (c.closedAt == 0L) c.closedAt = System.currentTimeMillis()
                 }
             }
-            if (open) requestReassert(session, "OPEN broadcast")
+            if (open) { fastAttach(pkg, "OPEN broadcast"); requestReassert(session, "OPEN broadcast") }
             requestPoll()
         }
     }
@@ -315,6 +318,7 @@ object Engine {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
             playing.value = configs.isNotEmpty()
             // Track changes and thread hops show up here first: look immediately and re-check what we hold.
+            scope.launch { runCatching { fastAttach(null, "playback callback") } }
             requestPoll()
             if (chains.isNotEmpty()) requestReassert(null, "playback config changed")
         }
@@ -479,6 +483,98 @@ object Engine {
         } else lastCodec = null
     }
 
+    // ------------------------------------------------------------ instant attach
+
+    private val latencyLogged = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val sighted = ConcurrentHashMap<Int, Long>()
+
+    private fun isMediaUsage(u: String) = u == "USAGE_MEDIA" || u == "USAGE_GAME"
+    private fun realMedia(uid: Int, pkg: String, usage: String) = isMediaUsage(usage) && uid >= 0 && SessionFilter.appId(uid) >= SessionFilter.FIRST_APP_ID && !SessionFilter.isSystem(uid, pkg)
+
+    private fun logLatency(c: SessionChain) {
+        val allUp = c.failed.isEmpty() && c.slots.withIndex().all { (i, sl) -> !c.wanted.getOrElse(i) { false } || sl.fx != null }
+        if (!allUp || !latencyLogged.add(c.session)) return
+        val t0 = sighted[c.session] ?: firstSeen[c.session] ?: return
+        ReassertLog.add("attach latency", c.session, c.pkg, "${System.currentTimeMillis() - t0} ms from first sighting to all effects enabled")
+    }
+
+    /** Re-pushes everything and enables it right now (resume, thread or track move). Lock must be held. */
+    private fun pushNow(c: SessionChain, why: String) {
+        val made = c.ensure()
+        if ("Reverb" in made) probeCaps(c)
+        val notes = c.push(plan(), force = true)
+        afterPush(c)
+        ReassertLog.add("reassert", c.session, c.pkg, "$why (immediate)", (made.map { "recreated $it" } + notes).joinToString("; "))
+        logLatency(c)
+    }
+
+    /** Builds a chain for [s] at once; -3 or init failures are retried every 50 ms for up to 2 s, then the normal retry path takes over. Lock must be held. */
+    private fun createChain(s: Int, pkg: String, fp: Fingerprint?, real: Boolean, start: Long) {
+        sighted.putIfAbsent(s, start)
+        val chain = SessionChain(s, pkg, myPid)
+        chain.onTrouble = { c, reason -> onTrouble(c, reason) }
+        chain.fingerprint = fp
+        chain.realMedia = real
+        chains[s] = chain   // registered first so a failure below can never strand its effects
+        val made = try { chain.ensure() } catch (t: Throwable) { chain.release(); chains.remove(s); throw t }
+        probeCaps(chain)
+        val notes = try { chain.push(plan(), force = true) } catch (e: Throwable) { ReassertLog.add("error", s, pkg, "first push failed", e.toString()); emptyList() }
+        afterPush(chain)
+        ReassertLog.add("create", s, pkg, "new session", (made + notes + chain.hardFailed.map { "${it.name}: ${it.error}" }).joinToString("; "))
+        if (made.isNotEmpty()) Viz.refresh("effects created", s)
+        logLatency(chain)
+        if (chain.retrying) fastRetry(chain, start) else scheduleRetry(chain)
+    }
+
+    private fun fastRetry(chain: SessionChain, start: Long) {
+        scope.launch {
+            while (System.currentTimeMillis() - start < FAST_RETRY_WINDOW_MS) {
+                delay(FAST_RETRY_MS)
+                val done = lock.withLock {
+                    if (chains[chain.session] !== chain) return@withLock true
+                    runCatching {
+                        val made = chain.ensure()
+                        if (made.isNotEmpty()) { probeCaps(chain); chain.push(plan(), force = true); afterPush(chain); Viz.refresh("effects created", chain.session) }
+                    }
+                    if (!chain.retrying) logLatency(chain)
+                    !chain.retrying
+                }
+                if (done) return@launch
+            }
+            lock.withLock { if (chains[chain.session] === chain) { chain.retryStep = 0; scheduleRetry(chain) } }
+        }
+    }
+
+    /**
+     * Attaches right away to sessions that already have an active media/game track according to the playback API,
+     * without waiting for the dump poll. System clients and sessions without a track are never touched.
+     */
+    private suspend fun fastAttach(onlyPkg: String?, why: String) {
+        if (!enabled.value) return
+        val start = System.currentTimeMillis()
+        val cfgs = apiConfigs()
+        lock.withLock {
+            for (cfg in cfgs) {
+                if (cfg.uid < 0 || cfg.uid == myUid) continue
+                val pkg = pkgForUid(cfg.uid)
+                if (onlyPkg != null && pkg != onlyPkg) continue
+                val usage = Parsers.usageName(cfg.usage.toString())
+                if (!realMedia(cfg.uid, pkg, usage) || !appAllowed(pkg, usage)) continue
+                val s = cfg.session ?: broadcastSessions.entries.firstOrNull { it.value == pkg }?.key ?: continue
+                if (s <= 0 || s in systemSessions) continue
+                sighted.putIfAbsent(s, start)
+                val c = chains[s]
+                if (c != null) {
+                    c.realMedia = true
+                    if (c.closedAt != 0L) { c.closedAt = 0; c.pkg = pkg; pushNow(c, "session active again ($why)") }
+                    continue
+                }
+                createChain(s, pkg, null, true, start)
+            }
+            chainActive.value = chains.values.any { it.anyCreated }
+        }
+    }
+
     // ------------------------------------------------------------ reconcile (lock held)
 
     private var lastPlayers: List<Player> = emptyList()
@@ -499,43 +595,34 @@ object Engine {
         for (c in chains.values.toList()) {
             val t = targets.firstOrNull { it.session == c.session }
             if (t != null) {
-                if (c.closedAt != 0L) { c.closedAt = 0; requestReassert(c.session, "session active again") }
+                if (realMedia(t.uid, t.pkg, t.usage)) c.realMedia = true
+                if (c.closedAt != 0L) { c.closedAt = 0; pushNow(c, "session active again") }
                 c.pkg = t.pkg
                 val old = c.fingerprint
                 if (t.fp != null) {
                     if (old != null && old != t.fp) {
                         ReassertLog.add("move", c.session, c.pkg, "${old.thread}/${old.trackId}/${old.sampleRate} -> ${t.fp.thread}/${t.fp.trackId}/${t.fp.sampleRate}")
-                        requestReassert(c.session, "thread/track change")
+                        pushNow(c, "thread/track change")
                     }
                     c.fingerprint = t.fp
                 }
             } else {
-                if (c.closedAt == 0L) { c.closedAt = now; ReassertLog.add("grace", c.session, c.pkg, "no active track; keeping effects ${GRACE_MS / 1000}s") }
-                else if (now - c.closedAt > GRACE_MS) { c.release(); chains.remove(c.session); holders.remove(c.session); ReassertLog.add("release", c.session, c.pkg, "grace expired") }
+                // freshly attached from the playback API: the dump may not list the track yet
+                if (c.closedAt == 0L && now - (sighted[c.session] ?: 0L) < 3_000L) continue
+                val holdMs = if (c.realMedia) MEDIA_HOLD_MS else GRACE_MS
+                if (c.closedAt == 0L) { c.closedAt = now; ReassertLog.add("grace", c.session, c.pkg, "no active track; keeping effects ${holdMs / 1000}s") }
+                else if (now - c.closedAt > holdMs) { c.release(); chains.remove(c.session); holders.remove(c.session); ReassertLog.add("release", c.session, c.pkg, "grace expired") }
             }
         }
-        // brand-new sessions: create after the 700 ms debounce
+        // brand-new sessions: create at once, no debounce (-3 is retried every 50 ms for 2 s)
         if (on) for (t in targets) {
             val s = t.session!!
             if (chains.containsKey(s)) continue
             val seen = firstSeen.getOrPut(s) { now }
-            val wait = NEW_SESSION_DEBOUNCE_MS - (now - seen)
-            if (wait > 0) { scope.launch { delay(wait + 20); requestPoll() }; continue }
-            // the OPEN broadcast can arrive before the session has a track; creating then fails with -3
-            if (afd != null && t.fp == null && now - seen < 2500) { scope.launch { delay(200); requestPoll() }; continue }
-            val chain = SessionChain(s, t.pkg, myPid)
-            chain.onTrouble = { c, reason -> onTrouble(c, reason) }
-            chain.fingerprint = t.fp
-            chains[s] = chain   // registered first so a failure below can never strand its effects
-            val made = try { chain.ensure() } catch (t: Throwable) { chain.release(); chains.remove(s); throw t }
-            probeCaps(chain)
-            val notes = try { chain.push(plan(), force = true) } catch (e: Throwable) { ReassertLog.add("error", s, t.pkg, "first push failed", e.toString()); emptyList() }
-            afterPush(chain)
-            ReassertLog.add("create", s, t.pkg, "new session", (made + notes + chain.hardFailed.map { "${it.name}: ${it.error}" }).joinToString("; "))
-            if (made.isNotEmpty()) Viz.refresh("effects created", s)
-            scheduleRetry(chain)
+            createChain(s, t.pkg, t.fp, realMedia(t.uid, t.pkg, t.usage), seen)
         }
         firstSeen.keys.retainAll(targetIds)
+        sighted.keys.retainAll(chains.keys + targetIds); latencyLogged.retainAll(sighted.keys)
         chainActive.value = chains.values.any { it.anyCreated }
         statuses(list, afd)
     }
@@ -650,9 +737,11 @@ object Engine {
         lock.withLock {
             val now = System.currentTimeMillis()
             watchdogTicks++
-            var healthy = 0; var total = 0
+            var healthy = 0; var total = 0; var okSessions = 0; var idleSessions = 0; var badSessions = 0
             for (c in chains.values) {
-                if (c.closedAt != 0L) continue
+                if (c.closedAt != 0L) { idleSessions++; continue }
+                // no track on the session yet: nothing to verify, stay quiet
+                if (af != null && af.threads.none { t -> t.tracks.any { it.session == c.session } } && lastPlayers.none { it.session == c.session }) { idleSessions++; continue }
                 val problems = ArrayList<String>()
                 var holderPid: Int? = null
                 var holderEffect = ""
@@ -689,10 +778,12 @@ object Engine {
                     if (direct == null && dumpOk) { c.misses[i] = 0; healthy++ }
                 }
                 if (problems.isEmpty()) {
+                    okSessions++
                     holders.remove(c.session)
                     if (c.contested && now > c.holdOffUntil) c.contested = false
                     continue
                 }
+                badSessions++
                 val hp = holderPid
                 // "another app" only when the dump shows another pid holding control of one of our effects
                 if (hp != null && af != null) holders[c.session] = Conflict(holderOf(af, hp), hp, holderEffect, c.session, c.pkg) else if (!needHeal) holders.remove(c.session)
@@ -702,7 +793,7 @@ object Engine {
                     if (needHeal) scheduleHeal(c.session)
                 }
             }
-            if (Diag.verbose.value && watchdogTicks % 20 == 0) ReassertLog.add("heartbeat", null, null, "watchdog alive: ${chains.size} session(s), $healthy of $total effect handles healthy", "registry ${EffectRegistry.count()} live")
+            if (Diag.verbose.value && watchdogTicks % 20 == 0) ReassertLog.add("heartbeat", null, null, "watchdog alive: $okSessions healthy, $idleSessions session${if (idleSessions == 1) "" else "s"} idle" + (if (badSessions > 0) ", $badSessions with problems" else ""), "$healthy of $total effect handles ok; registry ${EffectRegistry.count()} live")
             if (af != null) statuses(lastPlayers, af)
         }
     }
