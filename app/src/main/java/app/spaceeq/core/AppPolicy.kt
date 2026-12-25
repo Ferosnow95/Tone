@@ -9,7 +9,12 @@ import org.json.JSONObject
 /** An app that has had an audio session, with the usage it played. */
 data class SeenApp(val pkg: String, val usage: String, val lastSeen: Long)
 
-/** Which apps get effects: media apps by default, communication apps and usages off, the user's switch wins. */
+/** The user's per-app choice. [AUTO_ALLOWED] is an app switched on before there were engines: Auto, but never off by default. */
+enum class AppChoice(val label: String) { AUTO("Auto"), AUTO_ALLOWED("Auto"), CAPTURE("Capture"), SYSTEM("System"), OFF("Off") }
+
+enum class EngineKind(val label: String) { CAPTURE("Capture"), SYSTEM("System effects"), OFF("Off") }
+
+/** Which apps get effects and from which engine: media apps by default, communication apps and usages off, the user's choice wins. */
 object AppPolicy {
     private val COMM_PKGS = setOf(
         "com.whatsapp", "com.whatsapp.w4b", "com.google.android.apps.messaging", "com.samsung.android.messaging",
@@ -23,10 +28,34 @@ object AppPolicy {
 
     fun defaultOn(pkg: String, usage: String? = null) = !isCommPackage(pkg) && !isCommUsage(usage)
 
-    fun allowed(pkg: String, overrides: Map<String, Boolean>, usage: String? = null): Boolean = overrides[pkg] ?: defaultOn(pkg, usage)
+    /** Apps that Auto sends to the capture engine. */
+    val MUSIC_PKGS = setOf(
+        "com.spotify.music", "com.google.android.apps.youtube.music", "com.aspiro.tidal", "com.apple.android.music", "deezer.android.app",
+        "com.amazon.mp3", "com.qobuz.music", "com.soundcloud.android", "com.maxmpz.audioplayer", "com.sec.android.app.music",
+    )
 
-    fun overridesToJson(m: Map<String, Boolean>) = JSONObject().also { o -> m.forEach { (k, v) -> o.put(k, v) } }.toString()
-    fun overridesFromJson(s: String?): Map<String, Boolean> = runCatching { val o = JSONObject(s!!); o.keys().asSequence().associateWith { o.getBoolean(it) } }.getOrDefault(emptyMap())
+    fun engineFor(pkg: String, choices: Map<String, AppChoice>, usage: String? = null): EngineKind = when (choices[pkg] ?: AppChoice.AUTO) {
+        AppChoice.OFF -> EngineKind.OFF
+        AppChoice.CAPTURE -> EngineKind.CAPTURE
+        AppChoice.SYSTEM -> EngineKind.SYSTEM
+        AppChoice.AUTO_ALLOWED -> if (pkg in MUSIC_PKGS) EngineKind.CAPTURE else EngineKind.SYSTEM
+        AppChoice.AUTO -> when { pkg in MUSIC_PKGS -> EngineKind.CAPTURE; defaultOn(pkg, usage) -> EngineKind.SYSTEM; else -> EngineKind.OFF }
+    }
+
+    fun allowed(pkg: String, choices: Map<String, AppChoice>, usage: String? = null): Boolean = engineFor(pkg, choices, usage) != EngineKind.OFF
+
+    fun overridesToJson(m: Map<String, AppChoice>) = JSONObject().also { o -> m.forEach { (k, v) -> o.put(k, v.name) } }.toString()
+    /** Also reads the on/off booleans written up to 0.2.5. */
+    fun overridesFromJson(s: String?): Map<String, AppChoice> = runCatching {
+        val o = JSONObject(s!!)
+        o.keys().asSequence().mapNotNull { k ->
+            val c = when (val v = o.get(k)) {
+                is Boolean -> if (v) AppChoice.AUTO_ALLOWED else AppChoice.OFF
+                else -> AppChoice.entries.firstOrNull { it.name == v.toString() }
+            }
+            c?.let { k to it }
+        }.toMap()
+    }.getOrDefault(emptyMap())
     fun seenToJson(m: Map<String, SeenApp>) = JSONObject().also { o -> m.values.forEach { o.put(it.pkg, JSONObject().put("u", it.usage).put("t", it.lastSeen)) } }.toString()
     fun seenFromJson(s: String?): Map<String, SeenApp> = runCatching {
         val o = JSONObject(s!!); o.keys().asSequence().associateWith { k -> o.getJSONObject(k).let { SeenApp(k, it.optString("u", "?"), it.optLong("t")) } }

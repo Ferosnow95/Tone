@@ -66,6 +66,9 @@ fun PipelineScreen(chip: String?) {
     val auto by Engine.autoEq.collectAsState()
     val ddcNow by Engine.ddc.collectAsState()
     val on = enabled
+    val capture by app.spaceeq.capture.CaptureController.state.collectAsState()
+    val currentApp by Engine.currentApp.collectAsState()
+    val captured = players.firstOrNull { it.pkg == currentApp }?.engine == app.spaceeq.core.EngineKind.CAPTURE
     val toneOn = profile.switches.tone
     val stages = listOf(
         "AutoEQ" to (on && auto != null && profile.isEffective(Toggle.AUTOEQ)),
@@ -88,13 +91,13 @@ fun PipelineScreen(chip: String?) {
         Panes(left = {
             Text("Playing now", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
             if (players.isEmpty()) Node("Nothing playing", "Waiting for audio", null)
-            players.forEach { p -> Node(p.label, listOfNotNull(p.session?.let { "Session $it" } ?: "no session yet", p.sampleRate?.let { "%.1f kHz".format(it / 1000f) }).joinToString(" · "), p) }
+            players.forEach { p -> Node(p.label, listOfNotNull("${p.engine.label} engine", capture.fallbacks[p.pkg], p.session?.let { "Session $it" } ?: "no session yet", p.sampleRate?.let { "%.1f kHz".format(it / 1000f) }).joinToString(" · "), p) }
             AppsCard()
         }, right = {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(a.container).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Tone chain", color = a.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Text("insert · priority max", color = a.text.copy(alpha = .75f), fontSize = 12.sp)
+                    Text(if (captured) "capture engine" else "insert · priority max", color = a.text.copy(alpha = .75f), fontSize = 12.sp)
                 }
                 stages.chunked(4).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -106,7 +109,7 @@ fun PipelineScreen(chip: String?) {
                         repeat(4 - row.size) { Box(Modifier.weight(1f)) }
                     }
                 }
-                Text("Order: EQ layers (AutoEQ, DDC, target, EQ, bass) in pre-EQ, then compressor bands (dynamics, night, dynamic bass), warmth in post-EQ, limiter.", color = a.text.copy(alpha = .75f), fontSize = 11.sp)
+                Text(if (captured) "Order: preamp and balance, graphic EQ with every layer summed in, convolver, crossfeed, widening, loudness, native limiter; then dynamics, reverb and virtualizer on Tone's output." else "Order: EQ layers (AutoEQ, DDC, target, EQ, bass) in pre-EQ, then compressor bands (dynamics, night, dynamic bass), warmth in post-EQ, limiter.", color = a.text.copy(alpha = .75f), fontSize = 11.sp)
             }
             Connector()
             Node("Samsung processing", listOf(

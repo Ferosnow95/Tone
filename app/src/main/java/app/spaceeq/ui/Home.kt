@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.spaceeq.capture.CaptureController
 import app.spaceeq.core.DeviceClass
 import app.spaceeq.core.Engine
 import app.spaceeq.core.EqMath
@@ -75,11 +76,12 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, pane: Boolean = false)
     val pillText = when {
         !enabled -> "Tone is off · tap to turn on"
         conflict != null -> "Blocked by ${conflict.holderPkg.substringAfterLast('.')}"
-        processed != null -> "Processing · ${processed.label}"
+        processed != null -> "Processing · ${processed.label} · ${processed.engine.label}"
         playing -> "On · attaching…"
         else -> "On · waiting for audio"
     }
     val ui by Engine.ui.collectAsState()
+    val capture by CaptureController.state.collectAsState()
     val title = "${profile.styleLabel ?: profile.space.presetLabel} · ${profile.space.amount}%"
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -93,13 +95,17 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, pane: Boolean = false)
             }
         }
         val controls: @Composable (Modifier) -> Unit = { m ->
-            Column(if (pane) m.verticalScroll(androidx.compose.foundation.rememberScrollState()) else m) {
+            // the meters need room of their own, so the column scrolls while they show
+            val stack = pane || capture.running
+            Column(if (stack) m.verticalScroll(androidx.compose.foundation.rememberScrollState()) else m) {
                 Pill(pillText, on = enabled, warn = conflict != null) { Engine.setEnabled(!enabled) }
                 Spacer(Modifier.height(12.dp))
+                if (enabled && (processed != null || capture.running)) CompareButton()
+                if (capture.running) MeterCard()
                 ChipFlow(Modifier.padding(horizontal = 16.dp)) {
                     SPACE_PRESETS.forEach { p -> PresetChip(p.label, profile.space.presetId == p.id) { Engine.updateProfile { it.copy(space = it.space.withPreset(p)) } } }
                 }
-                Tiles(profile, (if (pane) Modifier else Modifier.weight(1f)).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (pane) 24.dp + navClearance() else if (wide) 100.dp else 102.dp), onOpen, pane)
+                Tiles(profile, (if (stack) Modifier else Modifier.weight(1f)).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (stack) 24.dp + navClearance() else if (wide) 100.dp else 102.dp), onOpen, pane)
             }
         }
         if (wide) {

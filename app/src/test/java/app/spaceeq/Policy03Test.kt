@@ -1,5 +1,6 @@
 package app.spaceeq
 
+import app.spaceeq.core.AppChoice
 import app.spaceeq.core.AppPolicy
 import app.spaceeq.core.Envelope
 import app.spaceeq.core.UiSettings
@@ -15,9 +16,9 @@ class Policy03Test {
     }
 
     @Test fun overridesWin() {
-        assertTrue(AppPolicy.allowed("com.whatsapp", mapOf("com.whatsapp" to true)))
-        assertFalse(AppPolicy.allowed("com.spotify.music", mapOf("com.spotify.music" to false), "USAGE_MEDIA"))
-        val m = mapOf("a" to true, "b" to false)
+        assertTrue(AppPolicy.allowed("com.whatsapp", mapOf("com.whatsapp" to AppChoice.AUTO_ALLOWED)))
+        assertFalse(AppPolicy.allowed("com.spotify.music", mapOf("com.spotify.music" to AppChoice.OFF), "USAGE_MEDIA"))
+        val m = mapOf("a" to AppChoice.CAPTURE, "b" to AppChoice.OFF)
         assertEquals(m, AppPolicy.overridesFromJson(AppPolicy.overridesToJson(m)))
     }
 

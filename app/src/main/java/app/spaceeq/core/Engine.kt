@@ -1,6 +1,7 @@
 package app.spaceeq.core
 
 import android.content.Context
+import app.spaceeq.capture.CaptureController
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -26,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 enum class PlayerState { PROCESSED, WAITING, BLOCKED, OFF }
 
-data class PlayerRow(val pkg: String, val label: String, val session: Int?, val sampleRate: Int?, val state: PlayerState, val blockedBy: String? = null)
+data class PlayerRow(val pkg: String, val label: String, val session: Int?, val sampleRate: Int?, val state: PlayerState, val blockedBy: String? = null, val engine: EngineKind = EngineKind.SYSTEM)
 data class Conflict(val holderPkg: String, val holderPid: Int, val effect: String, val session: Int, val targetPkg: String)
 data class OutputInfo(val route: RouteInfo, val mixerRate: Int?, val codec: String?)
 data class SamsungInfo(val dolby: Boolean?, val soundAliveActive: Boolean?, val dolbyProfile: Int?)
@@ -120,7 +121,7 @@ object Engine {
         autoEq.value = AutoEqStore.lookup(autoEqSaved.value, route.value)
         ddc.value = DdcStore.lookup(ddcSaved.value, route.value)?.data ?: activeProfile.value.tone.ddc
     }
-    private fun plan() = EffectPlan.build(activeProfile.value, DeviceCaps.current(), route.value.cls, route.value.kind, autoEq.value?.profile, ddc.value)
+    internal fun plan() = EffectPlan.build(activeProfile.value, DeviceCaps.current(), route.value.cls, route.value.kind, autoEq.value?.profile, ddc.value)
 
     // ------------------------------------------------------------ AutoEq, DDC, styles
 
@@ -234,6 +235,43 @@ object Engine {
     }
 
     @Volatile var selfChecking = false
+    /** True while the A/B button is held: chains are bypassed and nothing re-asserts them. */
+    @Volatile var comparing = false; private set
+
+    fun setCompare(on: Boolean) {
+        if (comparing == on) return
+        comparing = on
+        CaptureController.setCompare(on)
+        scope.launch { lock.withLock { val pl = plan(); for (c in chains.values) c.push(pl, bypass = comparing, force = true) } }
+    }
+
+    // ------------------------------------------------------------ apps owned by the capture engine
+
+    /** Packages the capture engine owns right now: no effect chain may exist for them. */
+    val captured = MutableStateFlow<Set<String>>(emptySet())
+    @Volatile private var capturedUids: Set<Int> = emptySet()
+    /** Uids actively playing media, from the last poll. */
+    val playingUids = MutableStateFlow<Set<Int>>(emptySet())
+    /** True while audio of the owned apps is being captured. */
+    @Volatile var captureLive = false
+    /** Audio session of the capture output, for the visualizer. */
+    @Volatile var captureSession: Int? = null
+
+    private fun isCaptured(uid: Int, pkg: String) = pkg in captured.value || uid in capturedUids
+
+    /** Hands [pkgs] to the capture engine and releases their chains; apps no longer listed are attached again. */
+    suspend fun claim(pkgs: Set<String>, uids: Set<Int>) {
+        lock.withLock {
+            if (pkgs == captured.value && uids == capturedUids) return
+            captured.value = pkgs; capturedUids = uids
+            for (c in chains.values.toList()) if (c.pkg in pkgs) {
+                c.release(); chains.remove(c.session); holders.remove(c.session)
+                ReassertLog.add("release", c.session, c.pkg, "moved to the capture engine")
+            }
+            chainActive.value = chains.values.any { it.anyCreated }
+        }
+        requestPoll()
+    }
 
     /** Per-effect and master switches; one log line per toggle. */
     fun setToggle(t: Toggle, on: Boolean) {
@@ -292,6 +330,7 @@ object Engine {
         if (session <= 0) return
         if (SessionFilter.isSystemPkg(pkg) || session in systemSessions) { noteSystemSkip(session, pkg, null); return }
         if (!appAllowed(pkg)) { if (skipLogged.add("app|$pkg|$session")) ReassertLog.add("skip", session, pkg, "app switched off"); return }
+        if (open && pkg in captured.value) { if (skipLogged.add("captured|$pkg|$session")) ReassertLog.add("skip", session, pkg, "handled by the capture engine"); return }
         if (open) broadcastSessions[session] = pkg else broadcastSessions.remove(session)
         ReassertLog.add(if (open) "OPEN" else "CLOSE", session, pkg, "session broadcast")
         scope.launch {
@@ -430,6 +469,8 @@ object Engine {
             add(Player(pkg, uid, s, usageOk(usage), s?.let { sid -> afd?.let { FingerprintParse.forSession(it, sid) } }, usage))
         }
         found.values.forEach { if (!SessionFilter.isSystem(it.uid, it.pkg)) noteSeen(it.pkg, it.usage) }
+        // only the playback dump says who is really playing; without it the capture engine is off anyway
+        playingUids.value = cfgs.filter { it.uid != myUid && usageOk(Parsers.usageName(it.usage)) }.map { it.uid }.toSet()
         val list = found.values.filter { it.usageOk && appAllowed(it.pkg, it.usage) && !SessionFilter.isSystem(it.uid, it.pkg).also { sys -> if (sys) noteSystemSkip(it.session, it.pkg, it.uid) } }
         if (afd != null && pollCount++ % 5 == 0) refreshSideInfo(afd, afText)
         mediaSessionPkgs(list.filter { it.session != null && it.session !in chains && attachCandidate(it.uid, it.pkg, it.usage) }.map { it.pkg })
@@ -438,7 +479,7 @@ object Engine {
 
     // ------------------------------------------------------------ per-app switches
 
-    val appOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val appOverrides = MutableStateFlow<Map<String, AppChoice>>(emptyMap())
     val seenApps = MutableStateFlow<Map<String, SeenApp>>(emptyMap())
     private var seenSavedAt = 0L
 
@@ -452,12 +493,12 @@ object Engine {
         if (now - seenSavedAt > 5_000 || old == null) { seenSavedAt = now; prefs.appsSeen = AppPolicy.seenToJson(seenApps.value) }
     }
 
-    /** Switches effects for one app; switching off releases its chains at once. */
-    fun setAppEnabled(pkg: String, on: Boolean) {
-        appOverrides.value = appOverrides.value + (pkg to on)
+    /** Sets one app's engine choice; Off releases its chains at once. */
+    fun setAppChoice(pkg: String, choice: AppChoice) {
+        appOverrides.value = appOverrides.value + (pkg to choice)
         prefs.appOverrides = AppPolicy.overridesToJson(appOverrides.value)
-        ReassertLog.add("app", null, pkg, "effects ${if (on) "on" else "off"} for ${label(pkg)}")
-        if (!on) scope.launch {
+        ReassertLog.add("app", null, pkg, "${choice.label} for ${label(pkg)}")
+        if (choice == AppChoice.OFF) scope.launch {
             lock.withLock {
                 for (c in chains.values.toList()) if (c.pkg == pkg) { c.release(); chains.remove(c.session); holders.remove(c.session); ReassertLog.add("release", c.session, pkg, "app switched off") }
                 chainActive.value = chains.values.any { it.anyCreated }
@@ -493,11 +534,11 @@ object Engine {
     @Volatile private var mediaPkgsAt = 0L
     private val DEFAULT_OFF = listOf("weclient", "googlequicksearchbox", "audioplayer")
 
-    private fun isDefaultOff(pkg: String) = DEFAULT_OFF.any { pkg.contains(it) } || pkg == "android" || pkg.startsWith("com.samsung.") && pkg !in setOf("com.samsung.android.app.musicplayer", "com.sec.android.app.music")
+    private fun isDefaultOff(pkg: String) = pkg !in AppPolicy.MUSIC_PKGS && DEFAULT_OFF.any { pkg.contains(it) } || pkg == "android" || pkg.startsWith("com.samsung.") && pkg !in setOf("com.samsung.android.app.musicplayer", "com.sec.android.app.music")
 
     /** Cheap pre-check: a regular app with a media-like usage, no explicit switch and not on the default-off list. */
     private fun attachCandidate(uid: Int, pkg: String, usage: String): Boolean =
-        (usage == "USAGE_MEDIA" || usage == "USAGE_UNKNOWN") && appOverrides.value[pkg] == null && !isDefaultOff(pkg) && !SessionFilter.isSystem(uid, pkg)
+        (usage == "USAGE_MEDIA" || usage == "USAGE_UNKNOWN") && (appOverrides.value[pkg] ?: AppChoice.AUTO) == AppChoice.AUTO && !isDefaultOff(pkg) && !SessionFilter.isSystem(uid, pkg)
 
     /** Refreshes the set of packages that hold a MediaSession when one of [pkgs] is missing from it. */
     private suspend fun mediaSessionPkgs(pkgs: Collection<String>) {
@@ -518,10 +559,11 @@ object Engine {
     private fun canAttach(uid: Int, pkg: String, usage: String, session: Int?): Boolean {
         fun no(why: String): Boolean { if (skipLogged.add("attach|$pkg|$why")) ReassertLog.add("skip", session, pkg, why, "uid $uid, usage $usage"); return false }
         if (SessionFilter.isSystem(uid, pkg)) return no("system client")
+        if (isCaptured(uid, pkg)) return no("handled by the capture engine")
         val o = appOverrides.value[pkg]
-        if (o == false) return no("app switched off")
+        if (o == AppChoice.OFF) return no("app switched off")
         val media = usage == "USAGE_MEDIA" || usage == "USAGE_GAME"
-        if (o == true) return if (media || usage == "USAGE_UNKNOWN") true else no("usage $usage")
+        if (o != null && o != AppChoice.AUTO) return if (media || usage == "USAGE_UNKNOWN") true else no("usage $usage")
         if (isDefaultOff(pkg)) return no("default-off app (enable it in the per-app switches)")
         if (!media && usage != "USAGE_UNKNOWN") return no("usage $usage")
         if (usage == "USAGE_GAME") return true
@@ -642,9 +684,9 @@ object Engine {
         val targetIds = targets.map { it.session!! }.toSet()
 
         // chains that ended up on a system session (any earlier path) are released at once
-        for (c in chains.values.toList()) if (c.session in systemSessions || SessionFilter.isSystemPkg(c.pkg) || !appAllowed(c.pkg)) {
+        for (c in chains.values.toList()) if (c.session in systemSessions || SessionFilter.isSystemPkg(c.pkg) || !appAllowed(c.pkg) || c.pkg in captured.value) {
             c.release(); chains.remove(c.session); holders.remove(c.session)
-            ReassertLog.add("release", c.session, c.pkg, "system or switched-off app, effects removed")
+            ReassertLog.add("release", c.session, c.pkg, "system, switched-off or captured app, effects removed")
         }
         // existing chains: reopen, hand over to the grace timer, or expire
         for (c in chains.values.toList()) {
@@ -699,6 +741,8 @@ object Engine {
     private fun statuses(list: List<Player>, af: AfDump?) {
         val on = enabled.value
         val rows = list.map { p ->
+            if (isCaptured(p.uid, p.pkg)) return@map PlayerRow(p.pkg, label(p.pkg), p.session, p.fp?.sampleRate,
+                if (!on) PlayerState.OFF else if (captureLive) PlayerState.PROCESSED else PlayerState.WAITING, engine = EngineKind.CAPTURE)
             val c = p.session?.let { chains[it] }
             val h = p.session?.let { holders[it] }
             val st = when {
@@ -714,7 +758,7 @@ object Engine {
         currentApp.value = (rows.firstOrNull { it.state == PlayerState.PROCESSED } ?: rows.firstOrNull())?.pkg
         val rate = list.firstOrNull { it.fp != null }?.fp?.sampleRate
         output.value = OutputInfo(route.value, rate, lastCodec)
-        Viz.target.value = rows.firstOrNull { it.state == PlayerState.PROCESSED }?.session
+        Viz.target.value = rows.firstOrNull { it.state == PlayerState.PROCESSED }?.let { if (it.engine == EngineKind.CAPTURE) captureSession else it.session }
     }
 
     // ------------------------------------------------------------ re-assert
@@ -741,7 +785,7 @@ object Engine {
             delay(if (onlySettings) 33 else COALESCE_MS)   // about 30 Hz while dragging, 100 ms otherwise
             val batch = HashMap<Int, Set<String>>()
             for (k in pending.keys.toList()) pending.remove(k)?.let { batch[k] = it }
-            if (batch.isEmpty() || !enabled.value || selfChecking) continue
+            if (batch.isEmpty() || !enabled.value || selfChecking || comparing) continue
             val all = batch[-1] ?: emptySet()
             lock.withLock {
                 val now = System.currentTimeMillis()
@@ -776,7 +820,7 @@ object Engine {
     private suspend fun watchdogLoop() {
         while (true) {
             delay(WATCHDOG_MS)
-            if (!enabled.value || chains.isEmpty() || selfChecking) continue
+            if (!enabled.value || chains.isEmpty() || selfChecking || comparing) continue
             runCatching { watchdogOnce() }.onFailure { ReassertLog.add("error", null, null, "watchdog failed", it.toString()) }
         }
     }
@@ -885,7 +929,7 @@ object Engine {
     }
 
     private suspend fun healOnce(session: Int, step: Int): Boolean {
-        if (!enabled.value || selfChecking) return false
+        if (!enabled.value || selfChecking || comparing) return false
         if (Shell.ready && System.currentTimeMillis() - lastAfAt > 400) {
             val txt = Shell.exec("dumpsys media.audio_flinger").out
             if (txt.isNotEmpty()) { lastAf = Parsers.parseAudioFlinger(txt); lastAfText = txt; lastAfAt = System.currentTimeMillis() }

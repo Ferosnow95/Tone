@@ -1,0 +1,346 @@
+package app.spaceeq.capture
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.os.Build
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import app.spaceeq.MainActivity
+import app.spaceeq.R
+import app.spaceeq.core.AppPolicy
+import app.spaceeq.core.Engine
+import app.spaceeq.core.EngineKind
+import app.spaceeq.core.ReassertLog
+import app.spaceeq.core.SessionChain
+import app.spaceeq.core.Shell
+import app.spaceeq.core.ShizukuState
+import app.spaceeq.core.Viz
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+data class CaptureState(
+    /** Audio is flowing through the capture engine. */
+    val running: Boolean = false,
+    /** Apps sent back to system effects for their current playback, with the reason. */
+    val fallbacks: Map<String, String> = emptyMap(),
+    val note: String? = null,
+)
+
+/**
+ * Decides which apps the capture engine owns and when it runs. Everything happens on one thread, in the order
+ * that keeps an app from ever being processed twice: stop capture, move ownership, start capture.
+ */
+object CaptureController {
+    private const val TICK_MS = 250L
+    private const val IDLE_MS = 3000L
+    private const val SILENT_MS = 3000L
+    private const val STALL_MS = 2500L
+    private const val ALERT_CHANNEL = "tone_alerts"
+    private const val ALERT_ID = 2
+
+    val state = MutableStateFlow(CaptureState())
+    val meters = MutableStateFlow<MeterSnapshot?>(null)
+
+    private val dispatcher by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "tone-capture-ctl") }.asCoroutineDispatcher() }
+    private var scope: CoroutineScope? = null
+    private var loop: Job? = null
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private lateinit var app: Context
+
+    private var client: CaptureClient? = null
+    private var engine: CaptureEngine? = null
+    private var chain: SessionChain? = null
+    private var sessionId = 0
+    private var runningUids: Set<Int> = emptySet()
+    private var plan: CapturePlan? = null
+    private val meterMath = MeterMath()
+    @Volatile private var meterReset = false
+    @Volatile private var compare = false
+    private var chainBypassed = false
+    @Volatile private var chainTrouble = false
+    @Volatile private var helperDied = false
+
+    /** Capture apps (package to uid), refreshed when the choices change. */
+    private var apps: Map<String, Int> = emptyMap()
+    private var appsKey: Any? = null
+    private var appsAt = 0L
+    private val lastPlaying = HashMap<Int, Long>()
+    private val playingSince = HashMap<Int, Long>()
+    /** uid to reason; cleared once the app has been quiet for a while. */
+    private val fallback = HashMap<Int, String>()
+    private var shizukuWasReady = false
+    private var chainCheckedAt = 0L
+    private var polledAt = 0L
+
+    fun start(ctx: Context) {
+        if (loop?.isActive == true) return
+        app = ctx.applicationContext
+        val s = CoroutineScope(SupervisorJob() + dispatcher)
+        scope = s
+        s.launch {
+            merge(Engine.enabled.map { }, Engine.appOverrides.map { }, Engine.profile.map { }, Engine.autoEq.map { }, Engine.ddc.map { },
+                Engine.route.map { }, Engine.playingUids.map { }, Shell.state.map { }).collect { wake.trySend(Unit) }
+        }
+        if (Build.VERSION.SDK_INT >= 31) runCatching { am().addOnModeChangedListener(app.mainExecutor, modeListener) }
+        loop = s.launch {
+            while (true) {
+                runCatching { tick() }.onFailure {
+                    ReassertLog.add("capture", null, null, "capture failed", it.toString())
+                    runCatching { stopCapture("error: ${it.message}") }
+                    runCatching { Engine.claim(emptySet(), emptySet()) }
+                    delay(2000)
+                }
+                val busy = engine != null || Engine.playingUids.value.isNotEmpty() || fallback.isNotEmpty()
+                if (busy) withTimeoutOrNull(if (engine != null && Viz.uiVisible) 50L else TICK_MS) { wake.receive() } else wake.receive()
+                delay(20)
+            }
+        }
+    }
+
+    /** Blocks until capture is released; called when the service goes away. */
+    fun shutdown() {
+        val s = scope ?: return
+        scope = null
+        if (Build.VERSION.SDK_INT >= 31) runCatching { am().removeOnModeChangedListener(modeListener) }
+        runCatching {
+            runBlocking {
+                withTimeoutOrNull(3000) {
+                    val j = CoroutineScope(dispatcher).launch {
+                        loop?.cancel()
+                        stopCapture("service stopped")
+                        client?.unbind(); client = null
+                        Engine.claim(emptySet(), emptySet())
+                    }
+                    j.join()
+                }
+            }
+        }
+        s.cancel()
+        loop = null
+    }
+
+    private val modeListener by lazy { AudioManager.OnModeChangedListener { wake.trySend(Unit) } }
+    private fun am() = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    fun setCompare(on: Boolean) { compare = on; wake.trySend(Unit) }
+
+    fun resetMeters() { meterReset = true }
+
+    private fun refreshApps(now: Long) {
+        val choices = Engine.appOverrides.value
+        if (appsKey === choices && now - appsAt < 30_000) return
+        appsKey = choices; appsAt = now
+        val pm = app.packageManager
+        apps = (AppPolicy.MUSIC_PKGS + choices.keys)
+            .filter { it != app.packageName && AppPolicy.engineFor(it, choices) == EngineKind.CAPTURE }
+            .mapNotNull { p -> runCatching { p to pm.getPackageUid(p, 0) }.getOrNull() }.toMap()
+    }
+
+    private suspend fun tick() {
+        val now = SystemClock.uptimeMillis()
+        refreshApps(now)
+        val shizuku = Shell.state.value
+        if (shizuku == ShizukuState.READY) {
+            if (!shizukuWasReady) app.getSystemService(NotificationManager::class.java).cancel(ALERT_ID)
+            shizukuWasReady = true
+        } else if (shizukuWasReady && shizuku == ShizukuState.NOT_RUNNING) {
+            shizukuWasReady = false
+            if (apps.isNotEmpty()) { ReassertLog.add("capture", null, null, "Shizuku stopped; using system effects"); alert() }
+        }
+
+        val playing = Engine.playingUids.value
+        for (uid in apps.values) {
+            if (uid in playing) { lastPlaying[uid] = now; playingSince.getOrPut(uid) { now } }
+            else if (now - (lastPlaying[uid] ?: 0L) > 1000) playingSince.remove(uid)
+            if (uid in fallback && now - (lastPlaying[uid] ?: 0L) > IDLE_MS) fallback.remove(uid)
+        }
+
+        val eligible = Engine.enabled.value && shizuku == ShizukuState.READY
+        if (!eligible) fallback.clear()
+        val owned = if (eligible) apps.filterValues { it !in fallback } else emptyMap()
+        val uids = owned.values.toSet()
+        val call = am().mode != AudioManager.MODE_NORMAL
+        val anyPlaying = uids.any { now - (lastPlaying[it] ?: -IDLE_MS) < IDLE_MS }
+
+        val e = engine
+        if (e != null) {
+            val silentFor = now - e.lastSignalAt
+            val active = uids.filter { it in playing }
+            val why = when {
+                !eligible -> if (shizuku != ShizukuState.READY) "Shizuku is not ready" else "Tone is off"
+                call -> "call or ringtone"
+                runningUids != uids -> "app list changed"
+                helperDied -> "capture helper stopped".also { fail(active, it) }
+                e.failed != null -> e.failed!!.also { fail(active.ifEmpty { uids.toList() }, it) }
+                now - e.lastBlockAt > STALL_MS -> "no audio from the capture pipe".also { fail(active, it) }
+                silentFor > SILENT_MS && active.any { now - maxOf(playingSince[it] ?: now, e.startedAt) > SILENT_MS } ->
+                    "captured only digital silence while playing".also { fail(active, it) }
+                silentFor > IDLE_MS && !anyPlaying -> "idle"
+                else -> null
+            }
+            if (why != null) { stopCapture(why); wake.trySend(Unit) }
+        }
+
+        // ownership: capture is stopped above before any app is handed back, and moved here before it starts
+        val still = if (eligible) apps.filterValues { it !in fallback } else emptyMap()
+        Engine.claim(still.keys, still.values.toSet())
+
+        if (engine == null && !call && eligible && still.values.any { it in playing }) startCapture(still.values.toSet())
+        engine?.let {
+            // who is playing comes from the dump, which is only read on request once callbacks go quiet
+            if (now - polledAt > 1000) { polledAt = now; Engine.requestPoll() }
+            run(it, now)
+        }
+
+        publish()
+    }
+
+    private fun fail(uids: List<Int>, reason: String) {
+        for (uid in uids) {
+            fallback[uid] = reason
+            val pkg = apps.entries.firstOrNull { it.value == uid }?.key ?: "uid:$uid"
+            ReassertLog.add("capture", null, pkg, "back to system effects for this playback", reason)
+        }
+    }
+
+    private fun startCapture(uids: Set<Int>) {
+        helperDied = false
+        val c = client ?: CaptureClient(app) { helperDied = true; wake.trySend(Unit) }.also { client = it }
+        if (sessionId == 0) sessionId = am().generateAudioSessionId()
+        val p = currentPlan()
+        val e = CaptureEngine(app, sessionId)
+        try {
+            e.prepare(p)
+            val source = c.start(uids.toIntArray())
+            if (source == null) { e.close(); fail(uids.filter { it in Engine.playingUids.value }, c.lastError); wake.trySend(Unit); return }
+            e.start(source)
+        } catch (t: Throwable) {
+            c.stop(); e.close()
+            fail(uids.filter { it in Engine.playingUids.value }, "capture could not start: ${t.message}")
+            wake.trySend(Unit)
+            return
+        }
+        engine = e; runningUids = uids; plan = null
+        meterMath.reset()
+        Engine.captureLive = true; Engine.captureSession = sessionId
+        ReassertLog.add("capture", sessionId, null, "capture started", apps.filterValues { it in uids }.keys.joinToString())
+        Engine.requestPoll()
+    }
+
+    private fun stopCapture(why: String) {
+        val e = engine ?: return
+        engine = null; runningUids = emptySet(); plan = null
+        client?.stop()          // unregisters the policy: the apps are audible again from here
+        e.close()
+        chain?.release(); chain = null
+        Engine.captureLive = false; Engine.captureSession = null
+        meters.value = null
+        ReassertLog.add("capture", sessionId, null, "capture stopped", why)
+        Engine.requestPoll()
+    }
+
+    private fun currentPlan(): CapturePlan = CapturePlan.build(Engine.profile.value, Engine.plan())
+
+    /** Parameters, output-session effects and meters while capture runs. */
+    private fun run(e: CaptureEngine, now: Long) {
+        val next = currentPlan()
+        val changed = next.copy(session = null) != plan?.copy(session = null)
+        if (changed) e.apply(next)
+        e.compare = compare
+
+        val wanted = next.session
+        if (wanted == null) { chain?.release(); chain = null }
+        else {
+            val fresh = chain == null
+            val c = chain ?: SessionChain(sessionId, app.packageName, android.os.Process.myPid()).also {
+                it.onTrouble = { _, _ -> chainTrouble = true; wake.trySend(Unit) }
+                chain = it
+                chainCheckedAt = now
+            }
+            val check = now - chainCheckedAt > 3000
+            val repair = !fresh && (check || chainTrouble) && now - chainCheckedAt > 300
+            if (repair) chainCheckedAt = now
+            // creation is only retried on the check interval, so an effect that cannot be made is not hammered
+            val made = if (fresh || repair) c.ensure() else emptyList()
+            val broken = repair && c.unhealthy().isNotEmpty()
+            if (repair) chainTrouble = false
+            if (made.isNotEmpty() || broken || plan?.session == null || !samePush(wanted, plan?.session) || compare != chainBypassed) {
+                c.push(wanted, bypass = compare, force = made.isNotEmpty() || broken || compare != chainBypassed)
+                chainBypassed = compare
+            }
+        }
+        plan = next
+
+        if (meterReset) { meterReset = false; meterMath.reset() }
+        val i = FloatArray(2); val pre = FloatArray(2); val out = FloatArray(2)
+        e.takePeaks(i, pre, out)
+        meters.value = meterMath.update(now, i, pre, out, e.reductionDb, e.underruns)
+    }
+
+    private fun samePush(a: app.spaceeq.core.EffectPlan, b: app.spaceeq.core.EffectPlan?) =
+        b != null && a.reverb == b.reverb && a.virt == b.virt && a.mbc == b.mbc && a.limiterCfg == b.limiterCfg
+
+    private fun publish() {
+        val names = fallback.entries.mapNotNull { (uid, why) -> apps.entries.firstOrNull { it.value == uid }?.key?.let { it to why } }.toMap()
+        state.value = CaptureState(engine != null, names, engine?.convolverError)
+    }
+
+    private fun alert() {
+        val nm = app.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(ALERT_CHANNEL, "Tone alerts", NotificationManager.IMPORTANCE_DEFAULT))
+        val n = NotificationCompat.Builder(app, ALERT_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat).setContentTitle("Shizuku needs restarting")
+            .setContentText("Capture is paused and apps use system effects until Shizuku runs again.")
+            .setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(app, 0, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .build()
+        runCatching { nm.notify(ALERT_ID, n) }
+    }
+
+    /** Snapshot for the diagnostics zip. */
+    suspend fun diagnostics(): JSONObject {
+        val build: () -> JSONObject = {
+            val o = JSONObject()
+                .put("running", engine != null).put("session", sessionId).put("shizuku", Shell.state.value.name)
+                .put("captureApps", JSONObject(apps as Map<*, *>)).put("runningUids", JSONArray(runningUids.toList()))
+                .put("owned", JSONArray(Engine.captured.value.toList())).put("playingUids", JSONArray(Engine.playingUids.value.toList()))
+                .put("fallbacks", JSONObject().also { f -> fallback.forEach { (k, v) -> f.put(k.toString(), v) } })
+                .put("helperError", client?.lastError ?: "")
+            engine?.let { o.put("missedBlocks", it.missedBlocks).put("underruns", it.underruns).put("convolverError", it.convolverError ?: JSONObject.NULL) }
+            meters.value?.let { m ->
+                o.put("meters", JSONObject().put("inputDb", JSONArray(m.input)).put("beforeLimiterDb", JSONArray(m.beforeLimiter)).put("outputDb", JSONArray(m.output))
+                    .put("holdDb", JSONArray(m.hold)).put("reductionDb", m.reductionDb.toDouble()).put("excessDb", m.excessDb.toDouble()).put("underruns", m.underruns))
+            }
+            val p = currentPlan()
+            o.put("plan", JSONObject().put("graphicEq", p.graphicEq ?: JSONObject.NULL).put("gainLeftDb", p.gainLeftDb.toDouble()).put("gainRightDb", p.gainRightDb.toDouble())
+                .put("postGainDb", p.postGainDb.toDouble()).put("limiterThresholdDb", p.limiterThresholdDb.toDouble()).put("limiterReleaseMs", p.limiterReleaseMs.toDouble()).put("truePeak", p.truePeak)
+                .put("crossfeedMode", p.crossfeedMode ?: JSONObject.NULL).put("widen", p.widen ?: JSONObject.NULL).put("convolver", p.convolverFile ?: JSONObject.NULL)
+                .put("sessionEffects", p.session?.let { s -> "reverb=${s.reverb != null} virtualizer=${s.virt != null} dynamics=${s.mbc.on}" } ?: "none"))
+            chain?.let { o.put("sessionChain", it.describe()) }
+            o
+        }
+        val s = scope ?: return build()
+        var result = JSONObject()
+        val j = s.launch { result = build() }
+        j.join()
+        return result
+    }
+}

@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import app.spaceeq.core.AppChoice
 import app.spaceeq.core.AppPolicy
 import app.spaceeq.core.Engine
 import kotlinx.coroutines.Dispatchers
@@ -45,15 +46,21 @@ private fun AppIcon(pkg: String) {
 }
 
 @Composable
-private fun AppRow(pkg: String, sub: String, on: Boolean) {
+private fun AppRow(pkg: String, sub: String, choices: Map<String, AppChoice>, usage: String?) {
     val a = LocalAccent.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(role = Role.Switch) { Engine.setAppEnabled(pkg, !on) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        AppIcon(pkg)
-        Column(Modifier.weight(1f)) {
-            Text(Engine.appLabel(pkg), color = a.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            Text(sub, color = a.muted, fontSize = 12.sp, maxLines = 1)
+    val choice = choices[pkg] ?: AppChoice.AUTO
+    val engine = AppPolicy.engineFor(pkg, choices, usage)
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AppIcon(pkg)
+            Column(Modifier.weight(1f)) {
+                Text(Engine.appLabel(pkg), color = a.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text("$sub · ${engine.label}", color = a.muted, fontSize = 12.sp, maxLines = 1)
+            }
         }
-        FxSwitch(on, { Engine.setAppEnabled(pkg, it) }, Engine.appLabel(pkg))
+        val options = listOf(AppChoice.AUTO, AppChoice.CAPTURE, AppChoice.SYSTEM, AppChoice.OFF)
+        val selected = if (choice == AppChoice.AUTO_ALLOWED) 0 else options.indexOf(choice)
+        Segmented(options.map { it.label }, selected, { i -> if (i != selected) Engine.setAppChoice(pkg, options[i]) })
     }
 }
 
@@ -75,12 +82,12 @@ fun AppsCard() {
     }
     Card {
         H2("Apps")
-        Text("Effects run only for apps that are switched on. Calls, messaging and notification sounds start off.", color = a.muted, fontSize = 12.sp)
+        Text("Auto captures music apps and uses system effects for the rest. Capture needs Shizuku. Calls, messaging and notification sounds start off.", color = a.muted, fontSize = 12.sp)
         val list = seen.values.sortedByDescending { it.lastSeen }
         if (list.isEmpty()) Text("No app has played audio yet.", color = a.muted, fontSize = 13.sp)
-        list.forEach { s -> AppRow(s.pkg, if (AppPolicy.isCommUsage(s.usage) || AppPolicy.isCommPackage(s.pkg)) "Communication" else "Media", AppPolicy.allowed(s.pkg, overrides, s.usage)) }
+        list.forEach { s -> AppRow(s.pkg, if (AppPolicy.isCommUsage(s.usage) || AppPolicy.isCommPackage(s.pkg)) "Communication" else "Media", overrides, s.usage) }
         Text(if (more) "Hide other apps" else "Show other installed apps", color = a.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.clickable(role = Role.Button) { more = !more }.padding(vertical = 6.dp))
-        if (more) installed.filter { it !in seen }.forEach { pkg -> AppRow(pkg, "Not seen playing", AppPolicy.allowed(pkg, overrides, null)) }
+        if (more) installed.filter { it !in seen }.forEach { pkg -> AppRow(pkg, "Not seen playing", overrides, null) }
     }
 }

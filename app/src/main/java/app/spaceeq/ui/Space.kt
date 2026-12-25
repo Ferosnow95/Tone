@@ -127,6 +127,7 @@ fun SpaceScreen(chip: String?) {
                 )
                 Text("These settings are saved for ${route.cls.label.lowercase()} and switch automatically with the output.", color = a.muted, fontSize = 12.sp)
             }
+            CaptureOnlyCard()
         })
     }
 }

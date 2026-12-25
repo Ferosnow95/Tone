@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import app.spaceeq.MainActivity
 import app.spaceeq.R
+import app.spaceeq.capture.CaptureController
 import app.spaceeq.core.Engine
 import app.spaceeq.core.SPACE_PRESETS
 import app.spaceeq.core.Viz
@@ -58,6 +59,7 @@ class SpaceService : Service() {
             ContextCompat.RECEIVER_EXPORTED,
         )
         Engine.start(); Viz.start()
+        CaptureController.start(this)
         running = true
         scope.launch {
             combine(Engine.enabled, Engine.profile, Engine.currentApp, Engine.conflicts, Engine.playing) { _, _, _, _, _ -> }.collect { trigger.trySend(Unit) }
@@ -142,6 +144,7 @@ class SpaceService : Service() {
 
     override fun onDestroy() {
         running = false
+        CaptureController.shutdown()
         runCatching { unregisterReceiver(sessionReceiver) }
         scope.cancel()
         super.onDestroy()
