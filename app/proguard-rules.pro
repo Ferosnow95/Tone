@@ -8,3 +8,9 @@
 -keep class org.lsposed.hiddenapibypass.** { *; }
 -dontwarn android.media.**
 -keepattributes *Annotation*,Signature,InnerClasses
+
+# libjamesdsp: JNI symbol names, callbacks and classes built from native code.
+-keep class me.timschneeberger.rootlessjamesdsp.interop.** { *; }
+-keepclasseswithmembernames class * { native <methods>; }
+# Capture helper, started by name inside the Shizuku process.
+-keep class app.spaceeq.capture.CaptureUserService { *; }

@@ -13,8 +13,25 @@ android {
         applicationId = "app.spaceeq"
         minSdk = 29
         targetSdk = 37
-        versionCode = 13
-        versionName = "0.2.5"
+        versionCode = 14
+        versionName = "0.3.0"
+        ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild {
+            cmake {
+                // libjamesdsp is pre-C99 in places
+                cFlags.add("-std=gnu11 -Wno-incompatible-pointer-types -Wno-implicit-int -Wno-implicit-function-declaration")
+                arguments.add("-DANDROID_ARM_NEON=ON")
+                arguments.add("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+            }
+        }
+    }
+
+    ndkVersion = "30.0.16248370"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "4.4.5"
+        }
     }
 
     buildFeatures {
@@ -70,9 +87,11 @@ dependencies {
     testImplementation("org.json:json:20250517")
 }
 
+val toneVersion = android.defaultConfig.versionName
+
 tasks.register<Copy>("dist") {
     dependsOn("assembleRelease")
     from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
     into(rootProject.layout.projectDirectory.dir("dist"))
-    rename { "Tone-0.2.3.apk" }
+    rename { "Tone-$toneVersion.apk" }
 }
