@@ -18,7 +18,7 @@ Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
 ## Build
 ```
 ./gradlew :app:testDebugUnitTest
-./gradlew :app:dist          # signed, minified release at dist/Tone-0.2.0.apk
+./gradlew :app:dist          # signed, minified release at dist/Tone-0.3.0.apk (arm64-v8a; needs the NDK and CMake named in app/build.gradle.kts)
 ```
 The signing key is `app/keystore/spaceeq.jks` (passwords in `app/build.gradle.kts`).
 
@@ -62,3 +62,26 @@ Every new parameter write is recorded in the event log and the diagnostics expor
 - Per-app switches (Settings and Pipeline): media apps on by default; communication, notification and alarm audio and apps like WhatsApp, Messages, Phone, Meet and Teams off. Switching an app off releases its chains.
 - Live response curve docked in the floating nav on Space and Tone: summed pre-EQ, post-EQ and preamp, reverb and virtualizer as overlays.
 - Settings (gear on Home): hero shape motion intensity, speed, size, reduce motion, amount indicator style (arc, notch, fill, lobes), match-playing-app colours and a theme picker (Graphite, Ocean, Ember, Forest, Violet, Mono, System).
+
+## 0.3.0: a second engine
+
+Each app now has a choice in the Apps list: **Auto**, **Capture**, **System** or **Off**. Auto captures the common music
+apps and keeps system effects for everything else; earlier on/off switches carry over.
+
+- **Capture** (needs Shizuku). A helper running as the shell user registers a loopback audio policy for the chosen
+  apps only, Tone processes their audio at 48 kHz float with libjamesdsp and plays it on its own session. An app is
+  never processed by both engines. If Shizuku stops, a call or ringtone starts, or an app delivers only silence while
+  playing, capture is released and the app is heard as usual.
+- The EQ layers become one graphic equalizer, preamp and balance run before it, loudness and the limiter after.
+  Reverb, virtualizer, compressor, night mode and dynamic bass stay Android effects on Tone's output session.
+- Capture only: crossfeed, stereo widening and a convolver (bundled or imported wav, flac or irs files).
+- Home shows peak meters with clip lights, and **Hold to compare** plays the original at matched loudness (system-engine
+  apps are simply bypassed while held).
+
+`tools/run_dsp_tests.sh` builds the native engine for the host (gcc) and checks it.
+
+## Licence
+
+The capture engine uses libjamesdsp by James Fung and code from RootlessJamesDSP (Tim Schneeberger) and TarnDSP.
+Because of that the app as a whole is distributed under the GNU GPL version 3: `licenses/GPL-3.0.txt`, with
+attribution in `licenses/NOTICE-JamesDSP.md`.
