@@ -42,7 +42,20 @@ static int run(JamesDSPLib *d, float ampL, float ampR, double *worst)
 	return 0;
 }
 
-int main(void)
+static size_t slurp(const char *path, unsigned char **data)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) return 0;
+	fseek(f, 0, SEEK_END);
+	const long n = ftell(f);
+	rewind(f);
+	*data = (unsigned char *)malloc((size_t)n);
+	const size_t got = fread(*data, 1, (size_t)n, f);
+	fclose(f);
+	return got;
+}
+
+int main(int argc, char **argv)
 {
 	int failures = 0;
 	double worst;
@@ -76,6 +89,35 @@ int main(void)
 	for (int k = 0; k < 2; k++) { d->preLimPeakL = d->preLimPeakR = 0.0f; run(d, 0.5f, 0.5f, &worst); }
 	printf("graphic EQ flat -6 dB: pre-limiter L=%.4f R=%.4f\n", d->preLimPeakL, d->preLimPeakR);
 	if (fabsf(d->preLimPeakL - 0.2506f) > 0.01f) failures++;
+
+	ArbitraryResponseEqualizerDisable(d);
+	if (argc > 2)
+	{
+		unsigned char *a = NULL, *b = NULL;
+		const size_t na = slurp(argv[1], &a), nb = slurp(argv[2], &b);
+		JamesDSPSetBlobData(a, na, b, nb);
+		free(a);
+		free(b);
+		for (int mode = 0; mode <= 6; mode++)
+		{
+			CrossfeedChangeMode(d, mode);
+			CrossfeedEnable(d, 1);
+			run(d, 0.3f, 0.0f, &worst);
+			float right = 0.0f;
+			int finite = 1;
+			for (int i = 0; i < N * 2 * BLOCKS; i++) if (!isfinite(all_out[i])) finite = 0;
+			for (int i = N * 2; i < N * 2 * BLOCKS; i += 2) if (fabsf(all_out[i + 1]) > right) right = fabsf(all_out[i + 1]);
+			printf("crossfeed mode %d: left-only input reaches right at %.4f\n", mode, right);
+			if (!finite || right < 1e-4f) failures++;
+		}
+		CrossfeedDisable(d);
+		StereoEnhancementSetParam(d, 0.6f);
+		StereoEnhancementEnable(d);
+		run(d, 0.3f, 0.1f, &worst);
+		for (int i = 0; i < N * 2 * BLOCKS; i++) if (!isfinite(all_out[i])) { failures++; break; }
+		StereoEnhancementDisable(d);
+		printf("stereo widening: finite\n");
+	}
 
 	JamesDSPFree(d);
 	free(d);
