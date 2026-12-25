@@ -249,7 +249,12 @@ data class Switches(
     val reverb: Boolean = true, val virtualizer: Boolean = true,
     val eq: Boolean = true, val bass: Boolean = true, val loudness: Boolean = true,
     val autoeq: Boolean = true, val ddc: Boolean = true, val comp: Boolean = true, val dynBass: Boolean = true, val warmth: Boolean = true,
+    /** Capture engine only; off until the user turns them on. */
+    val crossfeed: Boolean = false, val widen: Boolean = false, val convolver: Boolean = false,
 ) {
+    val crossfeedOn get() = space && crossfeed
+    val widenOn get() = space && widen
+    val convolverOn get() = space && convolver
     val reverbOn get() = space && reverb
     val virtOn get() = space && virtualizer
     val eqOn get() = tone && eq
@@ -262,7 +267,21 @@ data class Switches(
     val warmthOn get() = tone && warmth
 }
 
-data class Profile(val space: SpaceConfig = SpaceConfig(), val tone: ToneConfig = ToneConfig(), val switches: Switches = Switches(), val style: String? = null) {
+/** Crossfeed modes of the native engine, in its own order. */
+val CROSSFEED_MODES = listOf("BS2B weak", "BS2B strong", "Out of head", "Surround 1", "Surround 2", "Realistic surround", "Natural externalisation")
+
+/** Settings that only the capture engine uses. */
+data class CaptureFx(
+    val crossfeedMode: Int = 0,
+    /** Stereo widening, 0..100. */
+    val widen: Int = 60,
+    /** "builtin:name" or "user:name"; empty when none is chosen. */
+    val convolverFile: String = "",
+    /** Extra preamp cut from the meters' "Lower preamp", 0 or negative dB. */
+    val trimDb: Float = 0f,
+)
+
+data class Profile(val space: SpaceConfig = SpaceConfig(), val tone: ToneConfig = ToneConfig(), val switches: Switches = Switches(), val style: String? = null, val capture: CaptureFx = CaptureFx()) {
     val styleLabel get() = EFFECT_STYLES.firstOrNull { it.id == style }?.label
     fun isOn(t: Toggle): Boolean = when (t) {
         Toggle.SPACE -> switches.space; Toggle.TONE -> switches.tone; Toggle.REVERB -> switches.reverb; Toggle.VIRTUALIZER -> switches.virtualizer
@@ -357,7 +376,9 @@ object ProfileJson {
             .put("ddc", t.ddc?.let { d -> JSONObject().put("name", d.name).put("sr", d.sampleRate).put("sections", d.sections).put("gains", JSONArray(d.gains.map { it.toDouble() })) } ?: JSONObject.NULL)
             .put("style", p.style ?: JSONObject.NULL)
             .put("switches", JSONObject().put("space", p.switches.space).put("tone", p.switches.tone).put("reverb", p.switches.reverb).put("virtualizer", p.switches.virtualizer).put("eq", p.switches.eq).put("bass", p.switches.bass).put("loudness", p.switches.loudness)
-                .put("autoeq", p.switches.autoeq).put("ddc", p.switches.ddc).put("comp", p.switches.comp).put("dynBass", p.switches.dynBass).put("warmth", p.switches.warmth))
+                .put("autoeq", p.switches.autoeq).put("ddc", p.switches.ddc).put("comp", p.switches.comp).put("dynBass", p.switches.dynBass).put("warmth", p.switches.warmth)
+                .put("crossfeed", p.switches.crossfeed).put("widen", p.switches.widen).put("convolver", p.switches.convolver))
+            .put("capture", JSONObject().put("crossfeedMode", p.capture.crossfeedMode).put("widen", p.capture.widen).put("convolverFile", p.capture.convolverFile).put("trimDb", p.capture.trimDb.toDouble()))
     }
 
     inline fun <reified E : Enum<E>> enumOr(name: String?, d: E): E = enumValues<E>().firstOrNull { it.name == name } ?: d
@@ -379,9 +400,14 @@ object ProfileJson {
         )
         val sw = o.optJSONObject("switches")?.let { j ->
             Switches(j.optBoolean("space", true), j.optBoolean("tone", true), j.optBoolean("reverb", true), j.optBoolean("virtualizer", true), j.optBoolean("eq", true), j.optBoolean("bass", true), j.optBoolean("loudness", true),
-                j.optBoolean("autoeq", true), j.optBoolean("ddc", true), j.optBoolean("comp", true), j.optBoolean("dynBass", true), j.optBoolean("warmth", true))
+                j.optBoolean("autoeq", true), j.optBoolean("ddc", true), j.optBoolean("comp", true), j.optBoolean("dynBass", true), j.optBoolean("warmth", true),
+                j.optBoolean("crossfeed", false), j.optBoolean("widen", false), j.optBoolean("convolver", false))
         } ?: Switches()
-        return Profile(space, tone, sw, if (o.isNull("style")) null else o.optString("style").takeIf { s -> EFFECT_STYLES.any { it.id == s } })
+        val fx = o.optJSONObject("capture")?.let { j ->
+            CaptureFx(j.optInt("crossfeedMode", 0).coerceIn(0, CROSSFEED_MODES.size - 1), j.optInt("widen", 60).coerceIn(0, 100),
+                j.optString("convolverFile", ""), j.optDouble("trimDb", 0.0).toFloat().coerceIn(-30f, 0f))
+        } ?: CaptureFx()
+        return Profile(space, tone, sw, if (o.isNull("style")) null else o.optString("style").takeIf { s -> EFFECT_STYLES.any { it.id == s } }, fx)
     }
 
     fun ddcFromJson(o: JSONObject?): DdcData? {
