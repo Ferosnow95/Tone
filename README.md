@@ -3,6 +3,18 @@
 Reverb, virtualization, AutoEQ headphone correction and a multiband dynamics chain for all media playback on a non-rooted Android phone.
 Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
 
+## 0.3.1
+
+New interface; the audio engines are unchanged apart from read-only taps for the graph.
+
+- Live graph, docked in the navigation bar on the cover screen and on the left when unfolded. It shows the combined response of everything applied. Drag one of the ten band points to change its gain, double tap to set it to 0 dB.
+- Spectrum on the graph (bars, filled, line or off; behind or over the curve; speed; peak hold), from the capture engine's output or from the Visualizer for system-effect apps.
+- Left and right meters beside the graph on the capture engine, with "Lower preamp" when a channel goes over. System effects give no per-channel levels, so no meters are shown there.
+- "Hold: original" under the graph.
+- Five hero shapes (Cookie, Pebble, Clover, Burst, Ripple), filled to the Space amount.
+
+Screen renders for review are written to `app/build/shots` by `./gradlew :app:testDebugUnitTest`.
+
 ## How it works
 - Finds audio sessions from `OPEN/CLOSE_AUDIO_EFFECT_CONTROL_SESSION` broadcasts and by polling
   `dumpsys media.audio_flinger` / `dumpsys audio` through a Shizuku user service (every 2 s while something plays).
