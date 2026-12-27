@@ -7,12 +7,14 @@ import android.media.AudioTrack
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import app.spaceeq.core.ReassertLog
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import me.timschneeberger.rootlessjamesdsp.interop.JdspImpResToolbox
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 /**
  * Reads captured audio from the helper's pipe, runs it through libjamesdsp and plays it on [sessionId].
@@ -46,6 +48,8 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
     @Volatile var underruns = 0; private set
     @Volatile var reductionDb = 0f; private set
     @Volatile var missedBlocks = 0; private set
+    /** Largest limiter gain reduction of the whole run. */
+    @Volatile var maxReductionDb = 0f; private set
 
     // linear peaks accumulated by the audio thread, taken by the control thread
     private val peakBits = Array(6) { AtomicInteger() }
@@ -114,7 +118,11 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
             JamesDspWrapper.setLimiter(handle, plan.limiterThresholdDb, plan.limiterReleaseMs)
         if (old == null || old.widen != plan.widen) JamesDspWrapper.setStereoEnhancement(handle, plan.widen != null, (plan.widen ?: 0).toFloat())
         if (old?.crossfeedMode != plan.crossfeedMode) gated { crossfeed(plan.crossfeedMode) }
-        if (old?.convolverFile != plan.convolverFile) gated { convolver(plan.convolverFile) }
+        if (old?.convolverFile != plan.convolverFile) {
+            gated { convolver(plan.convolverFile) }
+            if (plan.convolverFile != null) ReassertLog.add("capture", sessionId, null,
+                convolverError?.let { "convolver failed: $it" } ?: "convolver loaded", plan.convolverFile)
+        }
         applied = plan
     }
 
@@ -197,6 +205,7 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
                     wetView.position(0); wetView.get(mixed)
                     JamesDspWrapper.getPreLimiterPeaks(handle, prePeak)
                     reductionDb = JamesDspWrapper.getLimiterGainReductionDb(handle)
+                    if (abs(reductionDb) > abs(maxReductionDb)) maxReductionDb = reductionDb
                     dry = BlockMath.crossfade(mixed, pre, FRAMES, dry, if (gating) 1f else 0f, FADE)
                 } else {
                     pre.copyInto(mixed)

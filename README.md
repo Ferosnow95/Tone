@@ -18,7 +18,7 @@ Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
 ## Build
 ```
 ./gradlew :app:testDebugUnitTest
-./gradlew :app:dist          # signed, minified release at dist/Tone-0.3.0.apk (arm64-v8a; needs the NDK and CMake named in app/build.gradle.kts)
+./gradlew :app:dist          # signed, minified release at dist/Tone-0.3.0.1.apk (arm64-v8a; needs the NDK and CMake named in app/build.gradle.kts)
 ```
 The signing key is `app/keystore/spaceeq.jks` (passwords in `app/build.gradle.kts`).
 

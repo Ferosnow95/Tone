@@ -1,5 +1,7 @@
 package app.spaceeq.core
 
+import kotlinx.coroutines.Job
+import android.os.SystemClock
 import android.content.Context
 import app.spaceeq.capture.CaptureController
 import android.media.AudioDeviceCallback
@@ -38,7 +40,8 @@ private data class Player(val pkg: String, val uid: Int, val session: Int?, val 
 object Engine {
     const val GRACE_MS = 15_000L
     const val NEW_SESSION_DEBOUNCE_MS = 700L   // only used for route-settle re-assert
-    const val MEDIA_HOLD_MS = 20 * 60_000L
+    const val MEDIA_HOLD_MS = 3 * 60_000L
+    private val RECHECK_MS = longArrayOf(150, 400, 900, 1800)
     private const val FAST_RETRY_MS = 50L
     private const val FAST_RETRY_WINDOW_MS = 2_000L
     const val COALESCE_MS = 100L
@@ -81,6 +84,11 @@ object Engine {
     private val activeProfile = MutableStateFlow(Profile())
 
     private val chains = LinkedHashMap<Int, SessionChain>()
+    /** Package to when it last closed an audio session (uptime). */
+    private val closedSessions = ConcurrentHashMap<String, Long>()
+    fun sessionClosedAt(pkg: String): Long? = closedSessions[pkg]
+    /** When the dump behind [playingUids] was read (uptime). */
+    @Volatile var playingSeenAt = 0L; private set
     private val firstSeen = HashMap<Int, Long>()
     private val holders = ConcurrentHashMap<Int, Conflict>()
     private val broadcastSessions = ConcurrentHashMap<Int, String>()
@@ -330,6 +338,7 @@ object Engine {
         if (session <= 0) return
         if (SessionFilter.isSystemPkg(pkg) || session in systemSessions) { noteSystemSkip(session, pkg, null); return }
         if (!appAllowed(pkg)) { if (skipLogged.add("app|$pkg|$session")) ReassertLog.add("skip", session, pkg, "app switched off"); return }
+        if (open) closedSessions.remove(pkg) else closedSessions[pkg] = SystemClock.uptimeMillis()
         if (open && pkg in captured.value) { if (skipLogged.add("captured|$pkg|$session")) ReassertLog.add("skip", session, pkg, "handled by the capture engine"); return }
         if (open) broadcastSessions[session] = pkg else broadcastSessions.remove(session)
         ReassertLog.add(if (open) "OPEN" else "CLOSE", session, pkg, "session broadcast")
@@ -338,6 +347,7 @@ object Engine {
                 chains[session]?.let { c ->
                     if (open) { c.closedAt = 0; c.pkg = pkg } else if (c.closedAt == 0L) c.closedAt = System.currentTimeMillis()
                 }
+                if (!open) trimIdle(activeSessions() - session)
             }
             if (open) { fastAttach(pkg, "OPEN broadcast"); requestReassert(session, "OPEN broadcast") }
             requestPoll()
@@ -358,6 +368,7 @@ object Engine {
     private val playbackCb = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
             playing.value = configs.isNotEmpty()
+            recheckJob?.cancel(); recheckJob = null; waiting.clear()
             // Track changes and thread hops show up here first: look immediately and re-check what we hold.
             scope.launch { runCatching { fastAttach(null, "playback callback") } }
             requestPoll()
@@ -439,6 +450,7 @@ object Engine {
         var afd: AfDump? = null
         var cfgs = emptyList<PlaybackCfg>()
         var afText = ""
+        val readAt = SystemClock.uptimeMillis()
         if (Shell.ready) {
             val (aud, af) = fetchDump()
             afText = af
@@ -470,6 +482,7 @@ object Engine {
         }
         found.values.forEach { if (!SessionFilter.isSystem(it.uid, it.pkg)) noteSeen(it.pkg, it.usage) }
         // only the playback dump says who is really playing; without it the capture engine is off anyway
+        playingSeenAt = readAt
         playingUids.value = cfgs.filter { it.uid != myUid && usageOk(Parsers.usageName(it.usage)) }.map { it.uid }.toSet()
         val list = found.values.filter { it.usageOk && appAllowed(it.pkg, it.usage) && !SessionFilter.isSystem(it.uid, it.pkg).also { sys -> if (sys) noteSystemSkip(it.session, it.pkg, it.uid) } }
         if (afd != null && pollCount++ % 5 == 0) refreshSideInfo(afd, afText)
@@ -541,18 +554,41 @@ object Engine {
         (usage == "USAGE_MEDIA" || usage == "USAGE_UNKNOWN") && (appOverrides.value[pkg] ?: AppChoice.AUTO) == AppChoice.AUTO && !isDefaultOff(pkg) && !SessionFilter.isSystem(uid, pkg)
 
     /** Refreshes the set of packages that hold a MediaSession when one of [pkgs] is missing from it. */
-    private suspend fun mediaSessionPkgs(pkgs: Collection<String>) {
+    private suspend fun mediaSessionPkgs(pkgs: Collection<String>, urgent: Boolean = false) {
         if (pkgs.isEmpty()) return
-        val now = System.currentTimeMillis()
-        val cur = mediaPkgs
-        if (cur != null && pkgs.all { it in cur } && now - mediaPkgsAt < 10_000) return
-        if (now - mediaPkgsAt < 1_000) return
-        mediaPkgsAt = now
-        val viaApi = runCatching { (app.getSystemService(Context.MEDIA_SESSION_SERVICE) as android.media.session.MediaSessionManager).getActiveSessions(null).map { it.packageName }.toSet() }.getOrNull()
-        mediaPkgs = viaApi ?: if (Shell.ready) {
-            val out = Shell.exec("dumpsys media_session").out
-            Regex("""(?m)^\s*package=(\S+)""").findAll(out).map { it.groupValues[1] }.toSet()
-        } else null
+        // one reading at a time: a second caller waits for it instead of judging by the old set
+        mediaLock.withLock {
+            val now = System.currentTimeMillis()
+            val cur = mediaPkgs
+            if (cur != null && pkgs.all { it in cur } && now - mediaPkgsAt < 10_000) return
+            if (now - mediaPkgsAt < if (urgent) 100 else 1_000) return
+            val viaApi = runCatching { (app.getSystemService(Context.MEDIA_SESSION_SERVICE) as android.media.session.MediaSessionManager).getActiveSessions(null).map { it.packageName }.toSet() }.getOrNull()
+            mediaPkgs = viaApi ?: if (Shell.ready) {
+                val out = Shell.exec("dumpsys media_session").out
+                Regex("""(?m)^\s*package=(\S+)""").findAll(out).map { it.groupValues[1] }.toSet()
+            } else null
+            mediaPkgsAt = now
+        }
+    }
+
+    private val mediaLock = Mutex()
+    /** Sessions rejected only for lack of a MediaSession since the last playback callback. */
+    private val waiting = ConcurrentHashMap<Int, String>()
+    @Volatile private var recheckJob: Job? = null
+
+    /** A player often publishes its MediaSession just after its track starts, so look again shortly. */
+    private fun waitForMediaSession(session: Int, pkg: String) {
+        if (waiting.put(session, pkg) != null || recheckJob?.isActive == true) return
+        recheckJob = scope.launch {
+            var at = 0L
+            for (next in RECHECK_MS) {
+                delay(next - at); at = next
+                val pkgs = waiting.filterKeys { it !in chains }.values.toSet()
+                if (pkgs.isEmpty()) break
+                runCatching { mediaSessionPkgs(pkgs, urgent = true); fastAttach(null, "media session re-check") }
+                requestPoll()
+            }
+        }
     }
 
     /** True when a new chain may be built for this session; logs the reason once when it may not. */
@@ -569,7 +605,10 @@ object Engine {
         if (usage == "USAGE_GAME") return true
         val ms = mediaPkgs
         return if (ms == null) { if (usage == "USAGE_MEDIA") true else no("usage unknown and no media session info") }
-        else if (pkg in ms) true else no("no active MediaSession")
+        else if (pkg in ms) true else {
+            if (usage == "USAGE_MEDIA" && session != null) waitForMediaSession(session, pkg)
+            no("no active MediaSession")
+        }
     }
 
     // ------------------------------------------------------------ instant attach
@@ -589,29 +628,75 @@ object Engine {
 
     /** Re-pushes everything and enables it right now (resume, thread or track move). Lock must be held. */
     private fun pushNow(c: SessionChain, why: String) {
-        val made = c.ensure()
+        val made = ensureChain(c)
         if ("Reverb" in made) probeCaps(c)
         val notes = c.push(plan(), force = true)
+        c.stale = false
         afterPush(c)
         ReassertLog.add("reassert", c.session, c.pkg, "$why (immediate)", (made.map { "recreated $it" } + notes).joinToString("; "))
         logLatency(c)
     }
 
-    /** A held chain became active again: touch nothing unless an effect is missing or disabled. Lock must be held. */
-    private fun resumeChain(c: SessionChain, why: String) {
+    /** A held chain became active again: push once if it missed a route change or an effect is missing or disabled. Lock must be held. */
+    private fun resumeChain(c: SessionChain, why: String): Boolean {
         val broken = c.slots.indices.any { i -> val sl = c.slots[i]; (c.wanted.getOrElse(i) { false } && (sl.fx == null || c.handleProblem(i) != null)) }
-        if (broken) pushNow(c, "session active again ($why)")
+        val push = broken || c.stale
+        if (push) pushNow(c, "session active again ($why)")
+        return push
     }
+
+    // ------------------------------------------------------------ idle chains (lock held)
+
+    /** Sessions with a track right now; their chains are never evicted. */
+    private fun activeSessions(): Set<Int> = (lastPlayers.mapNotNull { it.session } + apiConfigs().mapNotNull { it.session }).toSet()
+
+    private fun idleChains(keep: Set<Int>) = chains.values.filter { it.closedAt != 0L && it.session !in keep }
+
+    private fun drop(c: SessionChain, kind: String, why: String) {
+        c.release(); chains.remove(c.session); holders.remove(c.session)
+        ReassertLog.add(kind, c.session, c.pkg, why)
+    }
+
+    private fun trimIdle(keep: Set<Int>) {
+        for (s in ChainPolicy.evictions(idleChains(keep).map { IdleChain(it.session, it.pkg, it.closedAt) }))
+            chains[s]?.let { drop(it, "evict", "idle chain released to stay within the limit") }
+    }
+
+    private fun releaseIdle(keep: Set<Int>, why: String): Int {
+        val idle = idleChains(keep).sortedBy { it.closedAt }
+        for (c in idle) drop(c, "evict", why)
+        return idle.size
+    }
+
+    private fun logFailures(c: SessionChain) {
+        for (s in c.failed) if (c.failLogged.add("${s.name}|${s.error}")) ReassertLog.add("fx fail", c.session, c.pkg, "could not create ${s.name}", s.error ?: "")
+    }
+
+    /** Creates what is missing; if the system refuses an effect while idle chains exist, frees them and tries once more. */
+    private fun ensureChain(c: SessionChain): List<String> {
+        val made = ArrayList(c.ensure())
+        logFailures(c)
+        if (c.failed.isNotEmpty() && releaseIdle(activeSessions() + c.session, "released all idle chains: an effect could not be created") > 0) {
+            made += c.ensure()
+            logFailures(c)
+        }
+        return made
+    }
+
+    suspend fun trimIdleChains() { lock.withLock { trimIdle(activeSessions()) } }
+
+    suspend fun releaseIdleChains(why: String): Int = lock.withLock { releaseIdle(activeSessions(), why) }
 
     /** Builds a chain for [s] at once; -3 or init failures are retried every 50 ms for up to 2 s, then the normal retry path takes over. Lock must be held. */
     private fun createChain(s: Int, pkg: String, fp: Fingerprint?, real: Boolean, start: Long) {
         sighted.putIfAbsent(s, start)
+        trimIdle(activeSessions() + s)
         val chain = SessionChain(s, pkg, myPid)
         chain.onTrouble = { c, reason -> onTrouble(c, reason) }
         chain.fingerprint = fp
         chain.realMedia = real
         chains[s] = chain   // registered first so a failure below can never strand its effects
-        val made = try { chain.ensure() } catch (t: Throwable) { chain.release(); chains.remove(s); throw t }
+        val made = try { ensureChain(chain) } catch (t: Throwable) { chain.release(); chains.remove(s); throw t }
         probeCaps(chain)
         val notes = try { chain.push(plan(), force = true) } catch (e: Throwable) { ReassertLog.add("error", s, pkg, "first push failed", e.toString()); emptyList() }
         afterPush(chain)
@@ -628,7 +713,7 @@ object Engine {
                 val done = lock.withLock {
                     if (chains[chain.session] !== chain) return@withLock true
                     runCatching {
-                        val made = chain.ensure()
+                        val made = ensureChain(chain)
                         if (made.isNotEmpty()) { probeCaps(chain); chain.push(plan(), force = true); afterPush(chain); Viz.refresh("effects created", chain.session) }
                     }
                     if (!chain.retrying) logLatency(chain)
@@ -690,16 +775,18 @@ object Engine {
         }
         // existing chains: reopen, hand over to the grace timer, or expire
         for (c in chains.values.toList()) {
+            if (chains[c.session] !== c) continue
             val t = targets.firstOrNull { it.session == c.session }
             if (t != null) {
                 if (realMedia(t.uid, t.pkg, t.usage)) c.realMedia = true
-                if (c.closedAt != 0L) { c.closedAt = 0; resumeChain(c, "reconcile") }
+                var pushed = false
+                if (c.closedAt != 0L) { c.closedAt = 0; pushed = resumeChain(c, "reconcile") }
                 c.pkg = t.pkg
                 val old = c.fingerprint
                 if (t.fp != null) {
                     if (old != null && old != t.fp) {
                         ReassertLog.add("move", c.session, c.pkg, "${old.thread}/${old.trackId}/${old.sampleRate} -> ${t.fp.thread}/${t.fp.trackId}/${t.fp.sampleRate}")
-                        pushNow(c, "thread/track change")
+                        if (!pushed) pushNow(c, "thread/track change")
                     }
                     c.fingerprint = t.fp
                 }
@@ -711,6 +798,7 @@ object Engine {
                 else if (now - c.closedAt > holdMs) { c.release(); chains.remove(c.session); holders.remove(c.session); ReassertLog.add("release", c.session, c.pkg, "grace expired") }
             }
         }
+        trimIdle(activeSessions())
         // brand-new sessions: create at once, no debounce (-3 is retried every 50 ms for 2 s)
         if (on) for (t in targets) {
             val s = t.session!!
@@ -789,10 +877,13 @@ object Engine {
             val all = batch[-1] ?: emptySet()
             lock.withLock {
                 val now = System.currentTimeMillis()
-                for (c in chains.values) {
+                for (c in chains.values.toList()) {
+                    if (chains[c.session] !== c) continue
                     val reasons = (all + (batch[c.session] ?: emptySet()))
                     if (reasons.isEmpty()) continue
                     if (now < c.holdOffUntil) { continue }
+                    // nothing is playing through an idle chain: it gets the new route's settings when it resumes
+                    if (c.closedAt != 0L && reasons.all { it.startsWith("route") }) { c.stale = true; continue }
                     // internal triggers (our own effect callbacks and watchdog) never loop faster than every 300 ms per session
                     val internal = reasons.all { r -> INTERNAL.any { r.startsWith(it) } }
                     if (internal && now - c.lastAssertAt < MIN_INTERNAL_MS) {
@@ -801,11 +892,12 @@ object Engine {
                         scope.launch { delay(wait); requestReassert(c.session, r) }
                         continue
                     }
-                    val made = c.ensure()
+                    val made = ensureChain(c)
                     if ("Reverb" in made) probeCaps(c)
                     if (made.isNotEmpty()) Viz.refresh("recreated ${made.joinToString()}", c.session)
                     val force = reasons.any { it !in SOFT_REASONS }
                     val notes = c.push(plan(), force = force)
+                    c.stale = false
                     scheduleRetry(c)
                     afterPush(c)
                     if (force || made.isNotEmpty() || notes.isNotEmpty())

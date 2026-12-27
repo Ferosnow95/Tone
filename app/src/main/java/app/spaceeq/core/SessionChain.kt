@@ -15,7 +15,7 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
 
     /** Set when a CLOSE broadcast or a missing track starts the 15 s keep-alive; 0 while open. */
     @Volatile var closedAt = 0L
-    /** True once an active media/game track from a regular app was seen: effects are kept 20 minutes instead of 15 s. */
+    /** True once an active media/game track from a regular app was seen: effects are kept 3 minutes instead of 15 s. */
     @Volatile var realMedia = false
     @Volatile var fingerprint: Fingerprint? = null
     @Volatile var holdOffUntil = 0L
@@ -29,6 +29,10 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
     val misses = IntArray(4)
     val lastEnableRc = IntArray(4) { -1 }
     val dumpLogged = HashSet<Int>()
+    /** Creation failures already logged, so retries do not repeat them. */
+    val failLogged = HashSet<String>()
+    /** A route change happened while idle and has not been pushed yet. */
+    @Volatile var stale = false
     val lastDumpIds = Array(4) { emptyList<Int>() }
     val lastDumpMatch = arrayOfNulls<Int>(4)
     fun recentlyTouched(i: Int, ms: Long = SELF_MS) = System.currentTimeMillis() - touchedAt.getOrElse(i) { 0L } < ms

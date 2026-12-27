@@ -9,7 +9,7 @@ import java.util.Locale
 data class LogEntry(val ts: Long, val session: Int?, val pkg: String?, val kind: String, val reason: String, val detail: String = "") {
     fun line(): String {
         val t = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(ts))
-        return "$t  ${kind.padEnd(9)} ${session?.let { "s$it" } ?: "-"} ${pkg?.substringAfterLast('.') ?: ""}  $reason${if (detail.isNotEmpty()) "  [$detail]" else ""}"
+        return "$t  ${kind.padEnd(9)} ${session?.let { "s$it" } ?: "-"} ${pkg?.split('.')?.takeLast(2)?.joinToString(".") ?: ""}  $reason${if (detail.isNotEmpty()) "  [$detail]" else ""}"
     }
 }
 

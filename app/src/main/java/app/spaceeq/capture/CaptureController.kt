@@ -34,7 +34,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 data class CaptureState(
     /** Audio is flowing through the capture engine. */
@@ -50,9 +52,8 @@ data class CaptureState(
  */
 object CaptureController {
     private const val TICK_MS = 250L
-    private const val IDLE_MS = 3000L
-    private const val SILENT_MS = 3000L
-    private const val STALL_MS = 2500L
+    /** A fallback to system effects ends once the app has been quiet this long. */
+    private const val QUIET_MS = 3000L
     private const val ALERT_CHANNEL = "tone_alerts"
     private const val ALERT_ID = 2
 
@@ -170,7 +171,7 @@ object CaptureController {
         for (uid in apps.values) {
             if (uid in playing) { lastPlaying[uid] = now; playingSince.getOrPut(uid) { now } }
             else if (now - (lastPlaying[uid] ?: 0L) > 1000) playingSince.remove(uid)
-            if (uid in fallback && now - (lastPlaying[uid] ?: 0L) > IDLE_MS) fallback.remove(uid)
+            if (uid in fallback && now - (lastPlaying[uid] ?: 0L) > QUIET_MS) fallback.remove(uid)
         }
 
         val eligible = Engine.enabled.value && shizuku == ShizukuState.READY
@@ -178,22 +179,21 @@ object CaptureController {
         val owned = if (eligible) apps.filterValues { it !in fallback } else emptyMap()
         val uids = owned.values.toSet()
         val call = am().mode != AudioManager.MODE_NORMAL
-        val anyPlaying = uids.any { now - (lastPlaying[it] ?: -IDLE_MS) < IDLE_MS }
 
         val e = engine
         if (e != null) {
-            val silentFor = now - e.lastSignalAt
             val active = uids.filter { it in playing }
+            val verdict = CaptureRules.verdict(CaptureRules.Run(now, e.startedAt, e.lastBlockAt, e.lastSignalAt, Engine.playingSeenAt,
+                active.map { playingSince[it] ?: now }, uids.mapNotNull { lastPlaying[it] }.maxOrNull()))
             val why = when {
                 !eligible -> if (shizuku != ShizukuState.READY) "Shizuku is not ready" else "Tone is off"
                 call -> "call or ringtone"
                 runningUids != uids -> "app list changed"
                 helperDied -> "capture helper stopped".also { fail(active, it) }
                 e.failed != null -> e.failed!!.also { fail(active.ifEmpty { uids.toList() }, it) }
-                now - e.lastBlockAt > STALL_MS -> "no audio from the capture pipe".also { fail(active, it) }
-                silentFor > SILENT_MS && active.any { now - maxOf(playingSince[it] ?: now, e.startedAt) > SILENT_MS } ->
-                    "captured only digital silence while playing".also { fail(active, it) }
-                silentFor > IDLE_MS && !anyPlaying -> "idle"
+                verdict == CaptureRules.Verdict.STALL -> "no audio from the capture pipe".also { fail(active, it) }
+                verdict == CaptureRules.Verdict.SILENT -> "captured only digital silence while playing".also { fail(active, it) }
+                verdict == CaptureRules.Verdict.IDLE -> "idle"
                 else -> null
             }
             if (why != null) { stopCapture(why); wake.trySend(Unit) }
@@ -203,7 +203,12 @@ object CaptureController {
         val still = if (eligible) apps.filterValues { it !in fallback } else emptyMap()
         Engine.claim(still.keys, still.values.toSet())
 
-        if (engine == null && !call && eligible && still.values.any { it in playing }) startCapture(still.values.toSet())
+        if (engine == null && !call && eligible) {
+            val heard = still.filterValues { it in playing }
+            if (heard.keys.any { CaptureRules.stillPlaying(Engine.sessionClosedAt(it), Engine.playingSeenAt) }) startCapture(still.values.toSet())
+            // a session just closed: read the playback state again before believing it is still playing
+            else if (heard.isNotEmpty()) Engine.requestPoll()
+        }
         engine?.let {
             // who is playing comes from the dump, which is only read on request once callbacks go quiet
             if (now - polledAt > 1000) { polledAt = now; Engine.requestPoll() }
@@ -251,16 +256,19 @@ object CaptureController {
         client?.stop()          // unregisters the policy: the apps are audible again from here
         e.close()
         chain?.release(); chain = null
+        val seconds = (SystemClock.uptimeMillis() - e.startedAt) / 1000.0
+        val stats = String.format(Locale.US, "ran %.1f s, underruns %d, missed blocks %d, max limiter reduction %.1f dB",
+            seconds, e.underruns, e.missedBlocks, abs(e.maxReductionDb))
         Engine.captureLive = false; Engine.captureSession = null
         meters.value = null
-        ReassertLog.add("capture", sessionId, null, "capture stopped", why)
+        ReassertLog.add("capture", sessionId, null, "capture stopped", "$why; $stats")
         Engine.requestPoll()
     }
 
     private fun currentPlan(): CapturePlan = CapturePlan.build(Engine.profile.value, Engine.plan())
 
     /** Parameters, output-session effects and meters while capture runs. */
-    private fun run(e: CaptureEngine, now: Long) {
+    private suspend fun run(e: CaptureEngine, now: Long) {
         val next = currentPlan()
         val changed = next.copy(session = null) != plan?.copy(session = null)
         if (changed) e.apply(next)
@@ -279,7 +287,14 @@ object CaptureController {
             val repair = !fresh && (check || chainTrouble) && now - chainCheckedAt > 300
             if (repair) chainCheckedAt = now
             // creation is only retried on the check interval, so an effect that cannot be made is not hammered
-            val made = if (fresh || repair) c.ensure() else emptyList()
+            if (fresh) Engine.trimIdleChains()
+            val made = ArrayList<String>()
+            if (fresh || repair) {
+                made += c.ensure()
+                if (c.failed.isNotEmpty() && Engine.releaseIdleChains("released all idle chains: a capture output effect could not be created") > 0) made += c.ensure()
+                for (s in c.failed) if (c.failLogged.add("${s.name}|${s.error}")) ReassertLog.add("fx fail", sessionId, c.pkg, "could not create ${s.name} on the capture output", s.error ?: "")
+                if (made.isNotEmpty()) ReassertLog.add("capture", sessionId, null, "effects on the capture output session", made.joinToString())
+            }
             val broken = repair && c.unhealthy().isNotEmpty()
             if (repair) chainTrouble = false
             if (made.isNotEmpty() || broken || plan?.session == null || !samePush(wanted, plan?.session) || compare != chainBypassed) {
