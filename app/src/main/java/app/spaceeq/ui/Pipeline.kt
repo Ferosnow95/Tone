@@ -55,7 +55,7 @@ import app.spaceeq.core.Toggle
 import java.io.File
 
 @Composable
-fun PipelineScreen(chip: String?) {
+fun PipelineScreen(chip: String?, scroll: androidx.compose.foundation.ScrollState = rememberScrollState(), header: Boolean = true) {
     val a = LocalAccent.current
     val players by Engine.players.collectAsState()
     val profile by Engine.profile.collectAsState()
@@ -86,8 +86,9 @@ fun PipelineScreen(chip: String?) {
         "Virtual" to (on && profile.isEffective(Toggle.VIRTUALIZER) && s.virtMode != app.spaceeq.core.VirtMode.OFF && s.virtStrength * s.amount > 0f),
         "Loud" to (on && profile.isEffective(Toggle.LOUDNESS) && t.loudness > 0),
     )
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = navClearance())) {
-        ScreenHeader("Pipeline", "Where Tone sits in the audio path", null)
+    val meters by app.spaceeq.capture.CaptureController.meters.collectAsState()
+    Column(Modifier.verticalScroll(scroll).padding(bottom = navClearance())) {
+        if (header) ScreenHeader("Pipeline", "Where Tone sits in the audio path", null) else Box(Modifier.height(18.dp))
         Panes(left = {
             Text("Playing now", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
             if (players.isEmpty()) Node("Nothing playing", "Waiting for audio", null)
@@ -111,6 +112,7 @@ fun PipelineScreen(chip: String?) {
                 }
                 Text(if (captured) "Order: preamp and balance, graphic EQ with every layer summed in, convolver, crossfeed, widening, loudness, native limiter; then dynamics, reverb and virtualizer on Tone's output." else "Order: EQ layers (AutoEQ, DDC, target, EQ, bass) in pre-EQ, then compressor bands (dynamics, night, dynamic bass), warmth in post-EQ, limiter.", color = a.text.copy(alpha = .75f), fontSize = 11.sp)
             }
+            meters?.let { Node("Capture output", "Limiter ${Fmt.db1(it.reductionDb)} · Underruns ${it.underruns}", null) }
             Connector()
             Node("Samsung processing", listOf(
                 when (sam.dolby) { true -> "Dolby Atmos on"; false -> "Dolby Atmos off"; null -> "Dolby state unknown" },

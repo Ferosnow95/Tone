@@ -184,6 +184,5 @@ fun ChipFlow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 @Composable
 fun navClearance(): Dp = 68.dp + 18.dp + 24.dp + LocalDockExtra.current + androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars.asPaddingValues().calculateBottomPadding()
 
-/** Extra height the nav pill takes while it shows the live curve (Tone and Space); screens add it to their bottom padding. */
+/** Extra height the nav pill takes while it holds the graph; screens add it to their bottom padding. */
 val LocalDockExtra = androidx.compose.runtime.compositionLocalOf { 0.dp }
-val DOCK_CURVE_HEIGHT = 150.dp

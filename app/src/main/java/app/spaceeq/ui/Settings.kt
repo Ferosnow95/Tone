@@ -39,11 +39,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.spaceeq.core.Engine
+import app.spaceeq.core.HeroShapes
 import app.spaceeq.core.UiSettings
 import kotlin.math.roundToInt
 
 private val MOTION = listOf("Subtle", "Normal", "Lively")
-private val INDICATORS = listOf("Arc", "Notch", "Fill", "Lobes")
 
 /** Appearance, shape motion and per-app switches. Opened from the gear on Home. */
 @Composable
@@ -62,14 +62,14 @@ fun SettingsScreen(onClose: () -> Unit) {
             Column(Modifier.widthIn(max = 640.dp).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Card {
                     H2("Hero shape")
+                    HeroShapeChips(ui.hero)
                     Label("Motion intensity")
                     Segmented(MOTION, ui.motion, { v -> Engine.setUi { it.copy(motion = v) } })
                     LabeledSlider("Motion speed", ui.speed - .5f, "%.1fx".format(ui.speed), { v -> Engine.setUi { it.copy(speed = ((.5f + v) * 10).roundToInt() / 10f) } }, steps = 9)
                     LabeledSlider("Shape size", (ui.size - .6f) / .4f, "${(ui.size * 100).roundToInt()}%", { v -> Engine.setUi { it.copy(size = ((.6f + .4f * v) * 20).roundToInt() / 20f) } }, steps = 7)
                     HeaderSwitch("Reduce motion", ui.reduceMotion, { v -> Engine.setUi { it.copy(reduceMotion = v) } }, "The shape stays still; the touch dial still works")
-                    Label("Amount indicator")
-                    ChipFlow { INDICATORS.forEachIndexed { i, n -> PresetChip(n, ui.indicator == i) { Engine.setUi { it.copy(indicator = i) } } } }
                 }
+                GraphSettingsCard()
                 Card {
                     H2("Theme")
                     HeaderSwitch("Match playing app", ui.matchApp, { v -> Engine.setUi { it.copy(matchApp = v) } }, "Colours follow the app that is playing")
@@ -102,5 +102,24 @@ private fun ThemeSwatch(id: String, sel: Boolean, onClick: () -> Unit) {
             Box(Modifier.align(Alignment.Center).size(16.dp).clip(CircleShape).background(acc.primary))
         }
         Text(label, color = a.text, fontSize = 14.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
+    }
+}
+
+@Composable
+fun HeroShapeChips(selected: Int) = ChipFlow { HeroShapes.NAMES.forEachIndexed { i, n -> PresetChip(n, selected == i) { Engine.setUi { it.copy(hero = i) } } } }
+
+/** Spectrum behind or over the graph; shown on the Tone screen and in Settings. */
+@Composable
+fun GraphSettingsCard() {
+    val ui by Engine.ui.collectAsState()
+    Card {
+        H2("Graph")
+        ChipFlow { UiSettings.SPECTRUM_STYLES.forEachIndexed { i, n -> PresetChip(n, ui.spectrumStyle == i) { Engine.setUi { it.copy(spectrumStyle = i) } } } }
+        ChipFlow {
+            PresetChip("Behind", !ui.spectrumOver) { Engine.setUi { it.copy(spectrumOver = false) } }
+            PresetChip("Over", ui.spectrumOver) { Engine.setUi { it.copy(spectrumOver = true) } }
+        }
+        LabeledSlider("Speed", (ui.spectrumSpeed - 1) / 9f, "${ui.spectrumSpeed}", { v -> Engine.setUi { it.copy(spectrumSpeed = 1 + (v * 9).roundToInt()) } }, steps = 8)
+        ChipFlow { PresetChip("Peak hold", ui.peakHold) { Engine.setUi { it.copy(peakHold = !it.peakHold) } } }
     }
 }

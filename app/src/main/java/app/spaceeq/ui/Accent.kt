@@ -16,7 +16,14 @@ import kotlin.math.abs
 data class Accent(
     val primary: Color, val onPrimary: Color, val container: Color, val bg: Color,
     val surface: Color, val surfaceHigh: Color, val text: Color, val muted: Color, val outline: Color,
-)
+) {
+    /** Warning colour for levels over full scale; amber when the accent is itself red, so the two stay distinct. */
+    val hot: Color get() {
+        val reddish = primary.red > primary.green * 1.3f && primary.red > primary.blue * 1.15f
+        return if (reddish) Color(0xFFFFC24D) else Color(0xFFFF7A66)
+    }
+    val onHot: Color get() = Color(0xFF1A0A06)
+}
 
 object Accents {
     val SPOTIFY = Accent(Color(0xFF6FE09A), Color(0xFF00391B), Color(0xFF1B4A2E), Color(0xFF0C110E), Color(0xFF18201B), Color(0xFF232C26), Color(0xFFE2E8E2), Color(0xFFB4BFB6), Color(0xFF454B46))

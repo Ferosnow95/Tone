@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -64,7 +67,7 @@ fun Panes(left: @Composable () -> Unit, right: @Composable () -> Unit) {
 }
 
 @Composable
-fun SpaceScreen(chip: String?) {
+fun SpaceScreen(chip: String?, scroll: ScrollState = rememberScrollState(), header: Boolean = true) {
     val a = LocalAccent.current
     val profile by Engine.profile.collectAsState()
     val route by Engine.route.collectAsState()
@@ -76,8 +79,9 @@ fun SpaceScreen(chip: String?) {
     var more by remember { mutableStateOf(false) }
     fun setControls(f: (ReverbControls) -> ReverbControls) = Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(controls = f(p.space.controls)))) }
 
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = navClearance())) {
-        ScreenHeader("Space", "Room and stage around your music", chip)
+    val ui by Engine.ui.collectAsState()
+    Column(Modifier.verticalScroll(scroll).padding(bottom = navClearance())) {
+        if (header) ScreenHeader("Space", "Room and stage around your music", chip) else Spacer(Modifier.height(18.dp))
         Panes(left = {
             Card { HeaderSwitch("Space effects", sw.space, { Engine.setToggle(Toggle.SPACE, it) }, "Master switch for reverb and virtualizer") }
             Card {
@@ -128,6 +132,10 @@ fun SpaceScreen(chip: String?) {
                 Text("These settings are saved for ${route.cls.label.lowercase()} and switch automatically with the output.", color = a.muted, fontSize = 12.sp)
             }
             CaptureOnlyCard()
+            Card {
+                H2("Hero shape")
+                HeroShapeChips(ui.hero)
+            }
         })
     }
 }
