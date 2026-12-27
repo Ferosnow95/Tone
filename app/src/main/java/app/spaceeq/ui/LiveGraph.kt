@@ -1,6 +1,16 @@
 package app.spaceeq.ui
 
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import app.spaceeq.core.GamepadKeys
+import app.spaceeq.core.GraphKey
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -66,6 +76,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,23 +129,30 @@ fun captureMeters(): MeterSnapshot? {
     return meters?.takeUnless { system }
 }
 
-/** The graph with its axis, the meter rail when capture runs, and the row of readout and buttons beneath. */
+/**
+ * The graph with its axis, the meter rail when capture runs, and the row of readout and buttons beneath.
+ * With no [graphHeight] the graph takes the height that is left, and the row stays on one line.
+ */
 @Composable
-fun GraphPanel(graphHeight: Dp, modifier: Modifier = Modifier) {
+fun GraphPanel(graphHeight: Dp?, modifier: Modifier = Modifier) {
     val meters = captureMeters()
     val enabled by Engine.enabled.collectAsState()
     val profile by Engine.profile.collectAsState()
-    var comparing by remember { mutableStateOf(false) }
-    DisposableEffect(Unit) { onDispose { Engine.setCompare(false) } }
+    val comparing = CompareHold.held
+    DisposableEffect(Unit) { onDispose { CompareHold.set(false) } }
     Column(modifier) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val fill = graphHeight == null
+        Row(if (fill) Modifier.weight(1f) else Modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
-                LiveGraph(Modifier.fillMaxWidth().height(graphHeight), comparing, meters != null)
+                LiveGraph(Modifier.fillMaxWidth().then(if (graphHeight == null) Modifier.weight(1f) else Modifier.height(graphHeight)), comparing)
                 FrequencyAxis()
             }
-            if (meters != null) MeterRail(meters, graphHeight)
+            if (meters != null) {
+                if (graphHeight != null) MeterRail(meters, graphHeight)
+                else BoxWithConstraints(Modifier.fillMaxHeight()) { MeterRail(meters, maxHeight - 4.dp - 16.dp * LocalDensity.current.fontScale) }
+            }
         }
-        ReadoutRow(meters, enabled && profile.isEffective(Toggle.EQ), enabled, comparing) { on -> comparing = on; Engine.setCompare(on) }
+        ReadoutRow(meters, enabled && profile.isEffective(Toggle.EQ), enabled, comparing, oneLine = fill) { CompareHold.set(it) }
     }
 }
 
@@ -160,7 +178,8 @@ private fun FrequencyAxis() {
 
 /** The curve, the spectrum and the ten points. No text is drawn over it. */
 @Composable
-private fun LiveGraph(modifier: Modifier, comparing: Boolean, capture: Boolean) {
+private fun LiveGraph(modifier: Modifier, comparing: Boolean) {
+    val capture = captureMeters() != null
     val a = LocalAccent.current
     val view = LocalView.current
     val ui by Engine.ui.collectAsState()
@@ -185,14 +204,42 @@ private fun LiveGraph(modifier: Modifier, comparing: Boolean, capture: Boolean) 
     val points = GraphMath.points(profile.tone.gains)
     val now by rememberUpdatedState(Triple(total, points, editable))
     val rangeNow by rememberUpdatedState(range)
-    val spectrum = rememberSpectrum(ui, capture)
+    val spectrum = spectrumConsumer(ui.spectrumStyle != UiSettings.SPECTRUM_OFF)
 
     fun setGain(i: Int, g: Float) = Engine.updateProfile { p ->
         p.copy(tone = p.tone.copy(shape = EqShape.CUSTOM, gains = p.tone.gains.toMutableList().also { it[i] = g }))
     }
 
+    // gamepad: A starts point editing, the directions then move between points and change gain, B leaves
+    var editing by remember { mutableStateOf(false) }
+    if (!editable) editing = false
+    BackHandler(editing) { editing = false }
+
     BoxWithConstraints(
-        modifier.semantics { contentDescription = "Frequency graph" + (data.virtLabel?.let { ", $it" } ?: "") + (data.reverb?.let { ", reverb on" } ?: "") },
+        modifier
+            .semantics { contentDescription = "Frequency graph" + (data.virtLabel?.let { ", $it" } ?: "") + (data.reverb?.let { ", reverb on" } ?: "") }
+            .onFocusChanged { if (!it.isFocused) editing = false }
+            .onPreviewKeyEvent { e ->
+                val cmd = GamepadKeys.graph(editing, e.nativeKeyEvent.keyCode)
+                if (cmd == GraphKey.PASS || !editable) return@onPreviewKeyEvent false
+                val down = e.type == KeyEventType.KeyDown
+                val i = selection.intValue.coerceIn(0, EqMath.FREQS.size - 1)
+                fun nudge(d: Float) {
+                    if (down) setGain(i, (Engine.profile.value.tone.gains[i] + d).coerceIn(-EqMath.MAX_DB, EqMath.MAX_DB)) else Engine.endGesture()
+                }
+                when (cmd) {
+                    // entering and leaving act on release, so one press does one thing
+                    GraphKey.ENTER -> if (!down) { selection.intValue = i; editing = true }
+                    GraphKey.LEAVE -> if (!down) editing = false
+                    GraphKey.PREV_POINT -> if (down) selection.intValue = (i - 1).coerceAtLeast(0)
+                    GraphKey.NEXT_POINT -> if (down) selection.intValue = (i + 1).coerceAtMost(EqMath.FREQS.size - 1)
+                    GraphKey.GAIN_UP -> nudge(GamepadKeys.GAIN_STEP)
+                    GraphKey.GAIN_DOWN -> nudge(-GamepadKeys.GAIN_STEP)
+                    else -> {}
+                }
+                true
+            }
+            .focusable(),
     ) {
         val wDp = maxWidth; val hDp = maxHeight
         val paths = remember { GraphPaths() }
@@ -274,6 +321,10 @@ private fun LiveGraph(modifier: Modifier, comparing: Boolean, capture: Boolean) 
             val area = paths.area.apply { reset(); addPath(curve); lineTo(w, y(0f)); lineTo(0f, y(0f)); close() }
             drawPath(area, a.primary.copy(alpha = .13f))
             drawPath(curve, a.primary, style = Stroke(3.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            if (editing) points.getOrNull(selection.intValue)?.let { p ->
+                val x = GraphMath.xFraction(p.freq) * w
+                drawLine(a.primary, Offset(x, 0f), Offset(x, h), 2.dp.toPx())
+            }
             if (live) points.forEach { p ->
                 val sel = p.index == selection.intValue
                 val at = Offset(GraphMath.xFraction(p.freq) * w, y(GraphMath.responseAt(total, p.freq)))
@@ -306,68 +357,7 @@ private class GraphPaths {
     val spectrum = Path()
 }
 
-/** Band levels, smoothed at display rate; [tick] is read by the draw so that only the canvas is redrawn. */
-private class Spectrum {
-    val smoother = SpectrumSmoother()
-    var tick by mutableIntStateOf(0)
-}
-
-@Composable
-private fun rememberSpectrum(ui: UiSettings, capture: Boolean): Spectrum {
-    val still = LocalStillFrame.current
-    val spectrum = remember { Spectrum().also { s -> still?.let { s.smoother.snap(it.spectrum) } } }
-    val on = ui.spectrumStyle != UiSettings.SPECTRUM_OFF && still == null && !LocalCovered.current
-    val owner = LocalLifecycleOwner.current
-    val speed by rememberUpdatedState(ui.spectrumSpeed)
-    val fromCapture by rememberUpdatedState(capture)
-    LaunchedEffect(on, owner) {
-        if (!on) return@LaunchedEffect
-        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            SpectrumTap.acquire()
-            try {
-                coroutineScope {
-                    val target = FloatArray(SpectrumBands.COUNT)
-                    launch(Dispatchers.Default) { analyse(target) { fromCapture } }
-                    var last = withFrameNanos { it }
-                    while (isActive) {
-                        val t = withFrameNanos { it }
-                        val moving = spectrum.smoother.step(target, ((t - last) / 1e9f).coerceIn(0f, .05f), speed)
-                        last = t
-                        if (moving) spectrum.tick++ else delay(60)
-                    }
-                }
-            } finally { SpectrumTap.release() }
-        }
-    }
-    return spectrum
-}
-
-/** About thirty times a second: the newest audio of whichever engine is playing, as band levels in [target]. */
-private suspend fun analyse(target: FloatArray, fromCapture: () -> Boolean) {
-    val fft = SpectrumFft()
-    val samples = FloatArray(fft.size)
-    val visualizer = FloatArray(SpectrumTap.visualizer.size / 2 + 1)
-    var seen = SpectrumTap.ring.written
-    var quiet = 0
-    while (true) {
-        if (fromCapture()) {
-            val written = SpectrumTap.ring.written
-            if (written != seen) {
-                seen = written; quiet = 0
-                SpectrumTap.ring.latest(samples)
-                SpectrumBands.map(fft.analyze(samples), CaptureUserService.RATE / fft.size.toFloat(), target)
-            } else if (++quiet > 3) target.fill(0f)
-        } else {
-            if (System.currentTimeMillis() - SpectrumTap.visualizerAt < 250) {
-                SpectrumBands.visualizerMagnitudes(SpectrumTap.visualizer, visualizer)
-                SpectrumBands.map(visualizer, SpectrumTap.visualizerRate / SpectrumTap.visualizer.size.toFloat(), target)
-            } else target.fill(0f)
-        }
-        delay(33)
-    }
-}
-
-private fun DrawScope.drawSpectrum(s: Spectrum, ui: UiSettings, paths: GraphPaths, colour: androidx.compose.ui.graphics.Color) {
+private fun DrawScope.drawSpectrum(s: SpectrumFeed, ui: UiSettings, paths: GraphPaths, colour: androidx.compose.ui.graphics.Color) {
     s.tick
     if (ui.spectrumStyle == UiSettings.SPECTRUM_OFF) return
     val level = s.smoother.level
@@ -403,7 +393,7 @@ private fun DrawScope.drawSpectrum(s: Spectrum, ui: UiSettings, paths: GraphPath
 
 /** Frequency and gain of the selected point, Lower preamp when over, and the compare button. */
 @Composable
-private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boolean, comparing: Boolean, onCompare: (Boolean) -> Unit) {
+private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boolean, comparing: Boolean, oneLine: Boolean, onCompare: (Boolean) -> Unit) {
     val a = LocalAccent.current
     val profile by Engine.profile.collectAsState()
     val selection = LocalGraphSelection.current
@@ -419,32 +409,43 @@ private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boole
             }
         } else Text(
             when { !enabled -> "Tone is off"; comparing -> "Original"; !editable -> "EQ is off"; else -> "Drag a point" },
-            color = a.muted, fontSize = 14.sp, modifier = m,
+            color = a.muted, fontSize = if (oneLine) 13.sp else 14.sp, lineHeight = if (oneLine) 16.sp else TextUnit.Unspecified, modifier = m,
         )
     }
-    val buttons: @Composable (Modifier) -> Unit = { m ->
+    val buttons: @Composable (Modifier, Boolean) -> Unit = { m, short ->
         if (excess > 0f) Box(
-            m.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).background(a.hot)
+            m.heightIn(min = if (oneLine) 48.dp else 44.dp).clip(RoundedCornerShape(22.dp)).background(a.hot)
                 .clickable(role = Role.Button) {
                     Engine.updateProfile { p -> p.copy(capture = p.capture.copy(trimDb = (p.capture.trimDb - excess - .1f).coerceAtLeast(-30f))) }
                     CaptureController.resetMeters()
                 }.padding(horizontal = 8.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
-        ) { Text("Lower preamp", color = a.onHot, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center) }
-        ComparePill(comparing, onCompare, m)
+        ) { Text(if (short) "Preamp ↓" else "Lower preamp", color = a.onHot, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1) }
+        ComparePill(comparing, onCompare, if (short) "Original" else "Hold: original", if (oneLine) m.heightIn(min = 48.dp) else m)
     }
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-        if (maxWidth >= 400.dp * LocalDensity.current.fontScale) Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            text(Modifier.weight(1f)); buttons(Modifier)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = if (oneLine) 2.dp else 8.dp)) {
+        val font = LocalDensity.current.fontScale
+        val room = maxWidth
+        if (oneLine) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val i = selection.intValue
+            if (enabled && !comparing && editable && i in EqMath.FREQS.indices) Column(Modifier.weight(1f)) {
+                val f = EqMath.FREQS[i]
+                Text(if (f < 1000f) "${f.toInt()} Hz" else "${(f / 1000f).toInt()} kHz", color = a.text, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(Fmt.db1(profile.tone.gains[i]), color = a.muted, fontSize = 13.sp, lineHeight = 16.sp, maxLines = 1)
+            } else text(Modifier.weight(1f))
+            val tight = if (excess > 0f) 340.dp else 220.dp
+            buttons(Modifier, room < tight * font)
+        } else if (maxWidth >= 400.dp * font) Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            text(Modifier.weight(1f)); buttons(Modifier, false)
         } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             text(Modifier)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { buttons(Modifier.weight(1f)) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { buttons(Modifier.weight(1f), false) }
         }
     }
 }
 
 @Composable
-private fun ComparePill(held: Boolean, onCompare: (Boolean) -> Unit, modifier: Modifier) {
+private fun ComparePill(held: Boolean, onCompare: (Boolean) -> Unit, label: String, modifier: Modifier) {
     val a = LocalAccent.current
     val set by rememberUpdatedState(onCompare)
     Box(
@@ -455,9 +456,13 @@ private fun ComparePill(held: Boolean, onCompare: (Boolean) -> Unit, modifier: M
                     try { tryAwaitRelease() } finally { set(false) }
                 })
             }
+            // with a D-pad the pill is held with A
+            .onFocusChanged { if (!it.isFocused) set(false) }
+            .onKeyEvent { e -> if (GamepadKeys.graph(false, e.nativeKeyEvent.keyCode) != GraphKey.ENTER) false else { set(e.type == KeyEventType.KeyDown); true } }
+            .focusable()
             // a screen reader cannot hold, so its activation switches between the two
             .semantics { role = Role.Button; stateDescription = if (held) "Original" else "Processed"; onClick("Compare with the original") { set(!held); true } }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
-    ) { Text("Hold: original", color = if (held) a.onPrimary else a.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center) }
+    ) { Text(label, color = if (held) a.onPrimary else a.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 1) }
 }

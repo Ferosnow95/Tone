@@ -1,5 +1,22 @@
 package app.spaceeq.ui
 
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.TextUnit
+import app.spaceeq.core.GamepadKeys
+import app.spaceeq.core.LayoutKind
+import app.spaceeq.core.Layouts
+import kotlinx.coroutines.delay
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -112,11 +129,16 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
             if (setup) {
                 SetupScreen(requestNotifications) { Engine.prefs.setupDone = true; setup = false }
             } else {
+                DisposableEffect(Unit) {
+                    PadTabs.step = { d -> if (!settings) tab = GamepadKeys.tab(TABS.map { it.first }, tab, d) }
+                    onDispose { PadTabs.step = null }
+                }
                 Box(Modifier.fillMaxSize().background(a.bg)) {
                     Screens(tab, { tab = it }, chip, settings)
                     androidx.compose.animation.AnimatedVisibility(settings, enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 8 }, exit = androidx.compose.animation.fadeOut()) {
                         SettingsScreen { settings = false }
                     }
+                    FocusRing()
                 }
             }
         }
@@ -124,62 +146,94 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
 }
 
 /**
- * The two layouts. From 600 dp wide (the unfolded screen, or a phone in landscape) the graph and hero stay on the left
- * and the tab's controls are on the right; narrower, Home shows the hero and Tone and Space dock the graph in the nav.
- * Tab, scroll positions and the selected point live above both, so folding keeps them.
+ * The three layouts, chosen by window size. Narrow: Home shows the hero and Tone and Space dock the graph in the nav
+ * pill. From 600 dp wide: graph and visualizer on the left, the tab's controls on the right; when such a window is
+ * also low (a landscape handheld or phone), the nav becomes a rail and nothing on the left scrolls.
+ * Tab, scroll positions and the selected point live above all three, so resizing keeps them.
  */
 @Composable
 private fun Screens(tab: Int, onTab: (Int) -> Unit, chip: String, covered: Boolean) {
     val a = LocalAccent.current
     val scrolls = listOf(rememberScrollState(), rememberScrollState(), rememberScrollState(), rememberScrollState())
-    val leftScroll = rememberScrollState()
     val selection = rememberSaveable { mutableIntStateOf(-1) }
     val layer = rememberGraphicsLayer()
     val density = LocalDensity.current
     var navHeight by remember { mutableStateOf(NAV_HEIGHT) }
     val recorded = Modifier.fillMaxSize().drawWithContent { layer.record { this@drawWithContent.drawContent() }; drawLayer(layer) }.background(a.bg)
+    val feed = rememberSpectrumFeed(covered)
 
-    CompositionLocalProvider(LocalGraphSelection provides selection, LocalCovered provides covered) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val wide = maxWidth >= 600.dp
+    // where a D-pad starts, and where it returns when the focused control goes away with its tab
+    val home = remember { FocusRequester() }
+    var focusInside by remember { mutableStateOf(false) }
+    var focusOnNav by remember { mutableStateOf(false) }
+    val navFocus = Modifier.onFocusChanged { focusOnNav = it.hasFocus }
+    val pad = padInUse()
+    LaunchedEffect(pad, tab, covered) {
+        if (!pad || covered) return@LaunchedEffect
+        // after the crossfade has dropped the old tab
+        delay(350)
+        // on the nav it follows the selection, as after L1 or R1; elsewhere it stays where it is
+        if (!focusInside || focusOnNav) runCatching { home.requestFocus() }
+    }
+
+    CompositionLocalProvider(LocalGraphSelection provides selection, LocalCovered provides covered, LocalSpectrumFeed provides feed) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().onFocusChanged { focusInside = it.hasFocus }
+                // Settings lies over all of this; a D-pad must not wander underneath it
+                .focusProperties { onEnter = { if (covered) cancelFocusChange() } }.focusGroup(),
+        ) {
+            val layout = Layouts.of(maxWidth.value, maxHeight.value)
+            val wide = layout == LayoutKind.WIDE
+            val compact = layout == LayoutKind.COMPACT
             val width = maxWidth
             val height = maxHeight
-            val docked = !wide && (tab == 1 || tab == 2)
+            val docked = layout == LayoutKind.FOLDED && (tab == 1 || tab == 2)
             val extra = if (docked) (navHeight - NAV_HEIGHT).coerceAtLeast(0.dp) else 0.dp
             val onHeight: (Int) -> Unit = { navHeight = with(density) { it.toDp() } }
 
-            CompositionLocalProvider(LocalDockExtra provides extra) {
-                Box(recorded.statusBarsPadding()) {
-                    if (wide) Row(Modifier.fillMaxSize()) {
-                        LeftPane(chip, leftScroll, width * .52f, Modifier.weight(.52f).fillMaxHeight())
-                        Box(Modifier.weight(.48f).fillMaxHeight()) {
-                            Crossfade(tab, label = "pane") { t -> Screen(t, onTab, chip, scrolls[t], wide = true) }
+            CompositionLocalProvider(LocalDockExtra provides extra, LocalLayout provides layout) {
+                if (compact) Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    NavRail(tab, onTab, home, navFocus)
+                    CompactPane(chip, Modifier.weight(.52f).fillMaxHeight())
+                    Box(Modifier.weight(.48f).fillMaxHeight()) {
+                        CompositionLocalProvider(LocalNavClearance provides if (tab == 3) 80.dp else 8.dp) {
+                            Crossfade(tab, label = "pane") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = true) }
                         }
-                    } else Crossfade(tab, label = "tab") { t -> Screen(t, onTab, chip, scrolls[t], wide = false) }
+                        if (tab == 3) PipelineFab(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp))
+                    }
+                } else {
+                    Box(recorded.statusBarsPadding()) {
+                        if (wide) Row(Modifier.fillMaxSize()) {
+                            LeftPane(chip, Modifier.weight(.52f).fillMaxHeight())
+                            Box(Modifier.weight(.48f).fillMaxHeight()) {
+                                Crossfade(tab, label = "pane") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = true) }
+                            }
+                        } else Crossfade(tab, label = "tab") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = false) }
+                    }
+                    val bar: @Composable (Modifier) -> Unit = { m ->
+                        Box(m) {
+                            if (tab == 3) PipelineFab(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 98.dp))
+                            // shorter graph when the window is short, so the controls above keep some room
+                            val graph = if (docked) (height * .18f).coerceIn(88.dp, 150.dp) else null
+                            FloatingNav(tab, onTab, home, layer, graph, onHeight, navFocus.align(Alignment.BottomCenter))
+                        }
+                    }
+                    if (wide) Row(Modifier.fillMaxSize()) {
+                        Spacer(Modifier.weight(.52f))
+                        bar(Modifier.weight(.48f).fillMaxHeight())
+                    } else bar(Modifier.fillMaxSize())
                 }
             }
-            val bar: @Composable (Modifier) -> Unit = { m ->
-                Box(m) {
-                    if (tab == 3) PipelineFab(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 98.dp))
-                    // shorter graph when the window is short, so the controls above keep some room
-                    val graph = if (docked) (height * .18f).coerceIn(88.dp, 150.dp) else null
-                    FloatingNav(tab, onTab, layer, graph, onHeight, Modifier.align(Alignment.BottomCenter))
-                }
-            }
-            if (wide) Row(Modifier.fillMaxSize()) {
-                Spacer(Modifier.weight(.52f))
-                bar(Modifier.weight(.48f).fillMaxHeight())
-            } else bar(Modifier.fillMaxSize())
         }
     }
 }
 
 @Composable
-private fun Screen(tab: Int, onTab: (Int) -> Unit, chip: String, scroll: ScrollState, wide: Boolean) {
-    val header = !wide
-    val shownChip = if (wide) null else chip
+private fun Screen(tab: Int, onTab: (Int) -> Unit, chip: String, scroll: ScrollState, twoPane: Boolean) {
+    val header = !twoPane
+    val shownChip = if (twoPane) null else chip
     when (tab) {
-        0 -> if (wide) Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(top = 18.dp, bottom = navClearance())) { HomeExtras(onTab) }
+        0 -> if (twoPane) Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(top = topGap(), bottom = navClearance())) { HomeExtras(onTab) }
              else HomeScreen(onTab, chip, scroll)
         1 -> SpaceScreen(shownChip, scroll, header)
         2 -> ToneScreen(shownChip, scroll, header)
@@ -187,28 +241,71 @@ private fun Screen(tab: Int, onTab: (Int) -> Unit, chip: String, scroll: ScrollS
     }
 }
 
-/** Unfolded left side: header, the large graph with its meters, then the hero. Scrolls if the window is too short. */
+/** Unfolded left side: header, the large graph with its meters, and the visualizer in the room under it. */
 @Composable
-private fun LeftPane(chip: String, scroll: ScrollState, paneWidth: Dp, modifier: Modifier) {
+private fun LeftPane(chip: String, modifier: Modifier) {
     val a = LocalAccent.current
     BoxWithConstraints(modifier) {
-        val sideBySide = paneWidth >= 380.dp
-        val dial = minOf(250.dp, paneWidth * (if (sideBySide) .52f else .8f), maxHeight * .34f).coerceAtLeast(150.dp)
         val font = LocalDensity.current.fontScale
-        // header, card padding, axis and readout around the graph
-        val chrome = 56.dp + 40.dp + (64.dp + (if (paneWidth < 448.dp) 30.dp else 0.dp)) * font
-        val graph = (maxHeight - chrome - dial - (if (sideBySide) 0.dp else 130.dp)).coerceIn(140.dp, 300.dp)
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).navigationBarsPadding().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // header, card padding, axis and readout around the graph, then the smallest useful visualizer
+        val graph = (maxHeight - 56.dp - 40.dp - 100.dp * font - 190.dp).coerceIn(140.dp, 310.dp)
+        Column(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             HomeHeader(chip)
             Box(Modifier.padding(start = 16.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(a.surface).padding(14.dp)) { GraphPanel(graph) }
-            Hero(dial, sideBySide, Modifier.padding(start = 16.dp, top = 4.dp))
+            VisualizerCard(Modifier.padding(start = 16.dp).fillMaxWidth().weight(1f))
         }
+    }
+}
+
+/** Low landscape left side: slim header, a graph that takes the flexible height, one button row, the visualizer strip. */
+@Composable
+private fun CompactPane(chip: String, modifier: Modifier) {
+    val a = LocalAccent.current
+    BoxWithConstraints(modifier) {
+        val strip = Layouts.stripHeight(maxHeight.value, LocalDensity.current.fontScale).dp
+        Column(Modifier.fillMaxSize().padding(start = 4.dp, bottom = 6.dp).focusGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            HomeHeader(chip, slim = true)
+            Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(20.dp)).background(a.surface).padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp)) {
+                GraphPanel(null, Modifier.fillMaxSize())
+            }
+            VisualizerStrip(Modifier.fillMaxWidth().height(strip))
+        }
+    }
+}
+
+/** The compact layout's navigation, at the screen edge so that it covers nothing. */
+@Composable
+private fun NavRail(tab: Int, onTab: (Int) -> Unit, home: FocusRequester, modifier: Modifier) {
+    val a = LocalAccent.current
+    val shape = RoundedCornerShape(28.dp)
+    val labels = LocalDensity.current.fontScale <= 1.5f
+    Column(
+        modifier.fillMaxHeight().padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp).width(60.dp).clip(shape)
+            .background(a.surface.copy(alpha = .72f)).border(1.dp, Color.White.copy(alpha = .09f), shape).focusGroup(),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+    ) {
+        TABS.forEach { item -> NavItem(item, item.first == tab, onTab, home, labels, Modifier.width(56.dp).heightIn(min = 52.dp), 10.sp, 2.dp) }
+    }
+}
+
+@Composable
+private fun NavItem(item: Triple<Int, String, String>, sel: Boolean, onTab: (Int) -> Unit, home: FocusRequester, label: Boolean, modifier: Modifier, size: TextUnit, side: Dp) {
+    val a = LocalAccent.current
+    val (id, name, icon) = item
+    Column(
+        modifier.then(if (sel) Modifier.focusRequester(home) else Modifier)
+            .clip(RoundedCornerShape(26.dp)).background(if (sel) Color.White.copy(alpha = .08f) else Color.Transparent)
+            .clickable(role = Role.Tab) { onTab(id) }.semantics { selected = sel; if (!label) contentDescription = name }.padding(horizontal = side, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+    ) {
+        SvgIcon(icon, if (sel) a.primary else a.muted)
+        if (label) Text(name, color = if (sel) a.text else a.muted, fontSize = size, maxLines = 1, softWrap = false, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
     }
 }
 
 /** Semi-transparent pill that blurs whatever scrolls behind it (RenderEffect blur on API 31+, a plain scrim before that). */
 @Composable
-private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, backdrop: GraphicsLayer, graph: Dp?, onHeight: (Int) -> Unit, modifier: Modifier) {
+private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, home: FocusRequester, backdrop: GraphicsLayer, graph: Dp?, onHeight: (Int) -> Unit, modifier: Modifier) {
     val a = LocalAccent.current
     val shape = RoundedCornerShape(34.dp)
     var pos by remember { mutableStateOf(Offset.Zero) }
@@ -233,17 +330,7 @@ private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, backdrop: GraphicsLayer,
         Column(Modifier.animateContentSize(spring(dampingRatio = .82f, stiffness = Spring.StiffnessMediumLow))) {
             if (graph != null) GraphPanel(graph, Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp))
             Row(Modifier.fillMaxWidth().heightIn(min = NAV_HEIGHT).padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
-                TABS.forEach { (id, name, icon) ->
-                    val sel = id == tab
-                    Column(
-                        Modifier.heightIn(min = 52.dp).widthIn(min = 72.dp).clip(RoundedCornerShape(26.dp)).background(if (sel) Color.White.copy(alpha = .08f) else Color.Transparent)
-                            .clickable(role = Role.Tab) { onTab(id) }.semantics { selected = sel }.padding(horizontal = 10.dp, vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-                    ) {
-                        SvgIcon(icon, if (sel) a.primary else a.muted)
-                        Text(name, color = if (sel) a.text else a.muted, fontSize = 11.sp, maxLines = 1, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
-                    }
-                }
+                TABS.forEach { item -> NavItem(item, item.first == tab, onTab, home, true, Modifier.heightIn(min = 52.dp).widthIn(min = 72.dp), 11.sp, 10.dp) }
             }
         }
     }

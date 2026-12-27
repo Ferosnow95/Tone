@@ -21,6 +21,8 @@ class CaptureClient(private val ctx: Context, private val onDied: () -> Unit) {
     @Volatile private var latch: CountDownLatch? = null
     private val token = Binder()
     var lastError = ""; private set
+    /** The uid the helper reported with the last successful start. */
+    var helperUid = -1; private set
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -44,7 +46,7 @@ class CaptureClient(private val ctx: Context, private val onDied: () -> Unit) {
         latch = l
         return try {
             Shizuku.bindUserService(args, connection)
-            (l.await(5, TimeUnit.SECONDS) && remote != null).also { if (!it) lastError = "capture helper did not start" }
+            (l.await(5, TimeUnit.SECONDS) && remote != null).also { if (!it) lastError = "capture helper did not start (Shizuku uid ${runCatching { Shizuku.getUid() }.getOrDefault(-1)})" }
         } catch (t: Throwable) {
             lastError = "bind failed: $t"; false
         } finally { latch = null }
@@ -71,7 +73,7 @@ class CaptureClient(private val ctx: Context, private val onDied: () -> Unit) {
     fun start(uids: IntArray): ParcelFileDescriptor? {
         if (!connect()) return null
         return transact(CaptureUserService.TX_START, { it.writeIntArray(uids); it.writeStrongBinder(token) }) { r ->
-            if (r.readInt() != 0) ParcelFileDescriptor.CREATOR.createFromParcel(r)
+            if (r.readInt() != 0) ParcelFileDescriptor.CREATOR.createFromParcel(r).also { helperUid = r.readInt() }
             else { lastError = r.readString() ?: "capture refused"; null }
         }
     }

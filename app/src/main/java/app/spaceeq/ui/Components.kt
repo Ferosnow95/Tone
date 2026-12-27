@@ -1,5 +1,8 @@
 package app.spaceeq.ui
 
+import app.spaceeq.core.LayoutKind
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -51,7 +54,7 @@ val LocalOpenSettings = compositionLocalOf<() -> Unit> { {} }
 @Composable
 fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val a = LocalAccent.current
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(a.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(a.surface).padding(if (LocalLayout.current == LayoutKind.COMPACT) 12.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
 }
 
 @Composable
@@ -74,7 +77,7 @@ fun AppChip(text: String, modifier: Modifier = Modifier) {
     val a = LocalAccent.current
     Row(modifier.clip(RoundedCornerShape(14.dp)).background(a.surfaceHigh).padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(10.dp).clip(CircleShape).background(a.primary))
-        Text(text, color = a.text, fontSize = 13.sp, maxLines = 1)
+        Text(text, color = a.text, fontSize = 13.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
@@ -94,6 +97,7 @@ fun LabeledSlider(
             }
         }
         Slider(
+            modifier = Modifier.sliderPad(),
             value = value, onValueChange = onChange, valueRange = range, steps = steps,
             onValueChangeFinished = { app.spaceeq.core.Engine.endGesture() },
             colors = SliderDefaults.colors(thumbColor = a.primary, activeTrackColor = a.primary, inactiveTrackColor = a.surfaceHigh, activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent),
@@ -107,11 +111,15 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
     val a = LocalAccent.current
     Row(modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).border(1.dp, a.muted.copy(alpha = .55f), RoundedCornerShape(20.dp))) {
         options.forEachIndexed { i, o ->
-            Box(
+            BoxWithConstraints(
                 Modifier.weight(1f).height(40.dp).background(if (i == selected) a.container else Color.Transparent)
                     .clickable(role = Role.RadioButton) { onSelect(i) }.semantics { this.selected = i == selected },
                 contentAlignment = Alignment.Center,
-            ) { Text(o, color = a.text, fontSize = 14.sp, fontWeight = if (i == selected) FontWeight.SemiBold else FontWeight.Normal) }
+            ) {
+                // large text in a narrow pane shrinks to its segment instead of being cut off
+                val fit = with(LocalDensity.current) { minOf(14.sp.toDp(), maxWidth / 5).toSp() }
+                Text(o, color = a.text, fontSize = fit, maxLines = 1, softWrap = false, fontWeight = if (i == selected) FontWeight.SemiBold else FontWeight.Normal)
+            }
         }
     }
 }
@@ -182,7 +190,18 @@ fun ChipFlow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 
 /** Bottom padding that keeps scrolling content clear of the floating nav pill: pill 68 dp + margin 18 dp + a gap, plus the system navigation bar. */
 @Composable
-fun navClearance(): Dp = 68.dp + 18.dp + 24.dp + LocalDockExtra.current + androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars.asPaddingValues().calculateBottomPadding()
+fun navClearance(): Dp = LocalNavClearance.current
+    ?: (68.dp + 18.dp + 24.dp + LocalDockExtra.current + androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars.asPaddingValues().calculateBottomPadding())
+
+/** Set where no pill floats over the content. */
+val LocalNavClearance = androidx.compose.runtime.compositionLocalOf<Dp?> { null }
+
+/** The layout the window size asked for. */
+val LocalLayout = androidx.compose.runtime.compositionLocalOf { LayoutKind.FOLDED }
+
+/** Space above the first card where a pane has no header of its own. */
+@Composable
+fun topGap(): Dp = if (LocalLayout.current == LayoutKind.COMPACT) 8.dp else 18.dp
 
 /** Extra height the nav pill takes while it holds the graph; screens add it to their bottom padding. */
 val LocalDockExtra = androidx.compose.runtime.compositionLocalOf { 0.dp }

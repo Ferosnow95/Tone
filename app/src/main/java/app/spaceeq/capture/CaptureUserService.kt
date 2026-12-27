@@ -29,7 +29,7 @@ import java.nio.ByteOrder
 import kotlin.system.exitProcess
 
 /**
- * Runs in its own Shizuku process (shell uid). Registers a loopback audio policy that matches only the given
+ * Runs in its own Shizuku process: uid 2000 (shell), or 0 where Shizuku itself runs as root. Registers a loopback audio policy that matches only the given
  * app uids and pipes their audio (48 kHz float stereo) to Tone. There is deliberately no global submix
  * fallback: capturing everything would include Tone's own output and feed back.
  */
@@ -67,6 +67,10 @@ class CaptureUserService() : Binder() {
         exitProcess(0)
     }
 
+    /**
+     * The identity the audio calls are made under is always the shell package with the shell's uid. The two
+     * have to belong together, or the record is refused; a root process is allowed to name them as well.
+     */
     @SuppressLint("PrivateApi")
     private fun shellContext(): Context {
         shellCtx?.let { return it }
@@ -78,7 +82,7 @@ class CaptureUserService() : Binder() {
             override fun getPackageName() = "com.android.shell"
             override fun getOpPackageName() = "com.android.shell"
             override fun getAttributionSource(): AttributionSource =
-                if (Build.VERSION.SDK_INT >= 31) AttributionSource.Builder(Process.myUid()).setPackageName("com.android.shell").build()
+                if (Build.VERSION.SDK_INT >= 31) AttributionSource.Builder(SHELL_UID).setPackageName("com.android.shell").build()
                 else super.getAttributionSource()
         }
         shellCtx = wrapped
@@ -117,7 +121,7 @@ class CaptureUserService() : Binder() {
         val policy = policyBuilderClass.getMethod("build").invoke(pb)!!
 
         val rc = AudioManager::class.java.getMethod("registerAudioPolicy", policyClass).invoke(am, policy) as Int
-        if (rc != 0) { lastError = "registerAudioPolicy returned $rc"; return null }
+        if (rc != 0) { lastError = "registerAudioPolicy returned $rc"; Log.e(TAG, "helper uid ${Process.myUid()}: $lastError"); return null }
 
         var record: AudioRecord? = null
         try {
@@ -188,17 +192,18 @@ class CaptureUserService() : Binder() {
         stop()
         lastError = ""
         if (uids.isEmpty()) { lastError = "no apps to capture"; return null }
+        Log.i(TAG, "starting capture, helper uid ${Process.myUid()}")
         return try {
             token.linkToDeath(death, 0)
             client = token
-            val s = open(uids) ?: return null
+            val s = open(uids) ?: run { lastError = "helper uid ${Process.myUid()}: $lastError"; return null }
             session = s
             s.thread = Thread({ pump(s) }, "tone-capture").also { it.start() }
             Thread({ watch(s) }, "tone-capture-watch").apply { isDaemon = true }.start()
             readEnd.also { readEnd = null }
         } catch (t: Throwable) {
-            lastError = (t.cause ?: t).toString()
-            Log.e(TAG, "capture start failed", t)
+            lastError = "helper uid ${Process.myUid()}: ${t.cause ?: t}"
+            Log.e(TAG, "capture start failed, helper uid ${Process.myUid()}", t)
             stop()
             null
         }
@@ -245,6 +250,7 @@ class CaptureUserService() : Binder() {
         if (pfd != null) {
             reply.writeInt(1)
             pfd.writeToParcel(reply, 0)
+            reply.writeInt(Process.myUid())
             runCatching { pfd.close() }
         } else {
             reply.writeInt(0)
@@ -261,6 +267,7 @@ class CaptureUserService() : Binder() {
         const val TX_STOP = FIRST_CALL_TRANSACTION + 1
         const val TX_DESTROY = 16777115
         const val RATE = 48_000
+        private const val SHELL_UID = 2000
         const val BLOCK_BYTES = 2048 * 4
         const val PIPE_BYTES = BLOCK_BYTES * 2
         private const val F_SETPIPE_SZ = 1031

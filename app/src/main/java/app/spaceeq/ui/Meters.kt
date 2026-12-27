@@ -103,7 +103,7 @@ fun MeterRail(meters: MeterSnapshot, height: Dp) {
                 }
                 drawRect(a.muted, Offset(0f, y(0f)), Size(w, 1.dp.toPx()))
             }
-            Text(if (ch == 0) "L" else "R", color = a.muted, fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+            Text(if (ch == 0) "L" else "R", color = a.muted, fontSize = 11.sp, lineHeight = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }

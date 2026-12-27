@@ -26,6 +26,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,7 +90,7 @@ fun PipelineScreen(chip: String?, scroll: androidx.compose.foundation.ScrollStat
     )
     val meters by app.spaceeq.capture.CaptureController.meters.collectAsState()
     Column(Modifier.verticalScroll(scroll).padding(bottom = navClearance())) {
-        if (header) ScreenHeader("Pipeline", "Where Tone sits in the audio path", null) else Box(Modifier.height(18.dp))
+        if (header) ScreenHeader("Pipeline", "Where Tone sits in the audio path", null) else Box(Modifier.height(topGap()))
         Panes(left = {
             Text("Playing now", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
             if (players.isEmpty()) Node("Nothing playing", "Waiting for audio", null)
@@ -113,11 +115,10 @@ fun PipelineScreen(chip: String?, scroll: androidx.compose.foundation.ScrollStat
                 Text(if (captured) "Order: preamp and balance, graphic EQ with every layer summed in, convolver, crossfeed, widening, loudness, native limiter; then dynamics, reverb and virtualizer on Tone's output." else "Order: EQ layers (AutoEQ, DDC, target, EQ, bass) in pre-EQ, then compressor bands (dynamics, night, dynamic bass), warmth in post-EQ, limiter.", color = a.text.copy(alpha = .75f), fontSize = 11.sp)
             }
             meters?.let { Node("Capture output", "Limiter ${Fmt.db1(it.reductionDb)} · Underruns ${it.underruns}", null) }
-            Connector()
-            Node("Samsung processing", listOf(
-                when (sam.dolby) { true -> "Dolby Atmos on"; false -> "Dolby Atmos off"; null -> "Dolby state unknown" },
-                when (sam.soundAliveActive) { true -> "SoundAlive active"; false -> "SoundAlive idle"; null -> "SoundAlive unknown" },
-            ).joinToString(" · "), null)
+            sam.line()?.let {
+                Connector()
+                Node("Samsung processing", it, null)
+            }
             Connector()
             Node(
                 "${out.mixerRate?.let { "%.0f kHz".format(it / 1000f) } ?: "Mixer"} → ${out.route.kind.replaceFirstChar { c -> c.uppercase() }}",
@@ -173,14 +174,14 @@ fun PipelineFab(modifier: Modifier = Modifier) {
             contentAlignment = Alignment.Center,
         ) { SvgIcon(if (warn) Icons24.WARNING else Icons24.REFRESH, fg, size = 24.dp) }
         DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem(text = { Text("Re-attach") }, onClick = { menu = false; Engine.reattach() })
+            DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Re-attach") }, onClick = { menu = false; Engine.reattach() })
             c?.holderPkg?.takeIf { it.contains('.') }?.let { pkg ->
-                DropdownMenuItem(text = { Text("Open app info of ${pkg.substringAfterLast('.')}") }, onClick = {
+                DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Open app info of ${pkg.substringAfterLast('.')}") }, onClick = {
                     menu = false
                     ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 })
             }
-            DropdownMenuItem(text = { Text("Event log") }, onClick = { menu = false; log = true })
+            DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Event log") }, onClick = { menu = false; log = true })
         }
     }
     if (log) LogSheet { log = false }
@@ -196,21 +197,26 @@ fun exportLog(ctx: Context) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LogSheet(onClose: () -> Unit) {
+    // the list gives way on a low window, so the buttons above it stay reachable
+    val listHeight = (LocalConfiguration.current.screenHeightDp - 160).coerceIn(160, 420).dp
     val a = LocalAccent.current
     val ctx = LocalContext.current
     val entries by ReassertLog.entries.collectAsState()
-    ModalBottomSheet(onDismissRequest = onClose, containerColor = a.surface) {
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = a.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Box {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Event log · ${entries.size}", color = a.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 TextButton({ exportLog(ctx) }) { Text("Export", color = a.primary) }
                 TextButton({ ReassertLog.clear() }) { Text("Clear", color = a.primary) }
             }
-            LazyColumn(Modifier.fillMaxWidth().height(420.dp), reverseLayout = true) {
+            LazyColumn(Modifier.fillMaxWidth().height(listHeight), reverseLayout = true) {
                 items(entries.asReversed()) { e ->
                     Text(e.line(), color = if (e.kind in setOf("watchdog", "backoff", "error")) Accents.WARNING.primary else a.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(vertical = 2.dp))
                 }
             }
+        }
+        Box(Modifier.matchParentSize()) { FocusRing() }
         }
     }
 }

@@ -2,6 +2,8 @@ package app.spaceeq.ui
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -55,7 +57,7 @@ fun DebugMenu(st: DebugState) {
     val scope = rememberCoroutineScope()
     val verbose by Diag.verbose.collectAsState()
     DropdownMenu(st.menu, { st.menu = false }) {
-        DropdownMenuItem(text = { Text("Share diagnostics") }, onClick = {
+        DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Share diagnostics") }, onClick = {
             st.menu = false
             Toast.makeText(ctx, "Collecting diagnostics…", Toast.LENGTH_SHORT).show()
             scope.launch {
@@ -67,11 +69,11 @@ fun DebugMenu(st: DebugState) {
                 }
             }
         })
-        DropdownMenuItem(text = { Text("Event log") }, onClick = { st.menu = false; st.log = true })
-        DropdownMenuItem(text = { Text("Verbose logging: ${if (verbose) "on" else "off"}") }, onClick = { Engine.setVerbose(!verbose) })
-        DropdownMenuItem(text = { Text("Re-probe device capabilities") }, onClick = { st.menu = false; Engine.reprobe() })
-        DropdownMenuItem(text = { Text("Release ALL effects (hard reset)") }, onClick = { st.menu = false; Engine.hardReset(); Toast.makeText(ctx, "Releasing everything and rebuilding", Toast.LENGTH_SHORT).show() })
-        DropdownMenuItem(text = { Text("Self-check") }, onClick = { st.menu = false; st.check = true })
+        DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Event log") }, onClick = { st.menu = false; st.log = true })
+        DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Verbose logging: ${if (verbose) "on" else "off"}") }, onClick = { Engine.setVerbose(!verbose) })
+        DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Re-probe device capabilities") }, onClick = { st.menu = false; Engine.reprobe() })
+        DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Release ALL effects (hard reset)") }, onClick = { st.menu = false; Engine.hardReset(); Toast.makeText(ctx, "Releasing everything and rebuilding", Toast.LENGTH_SHORT).show() })
+        DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Self-check") }, onClick = { st.menu = false; st.check = true })
     }
     if (st.log) LogSheet { st.log = false }
     if (st.check) SelfCheckDialog { st.check = false }
@@ -100,7 +102,7 @@ private fun SelfCheckDialog(onClose: () -> Unit) {
         containerColor = a.surface,
         title = { Text("Self-check", color = a.text) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Plays each effect at its maximum against bypass on the active session and measures the Visualizer. Needs audio playing and Processed. Results go into the diagnostics export.", color = a.muted, fontSize = 13.sp)
                 Text(status.ifEmpty { "Not run yet" }, color = a.primary, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                 results.forEach { r ->
@@ -108,7 +110,7 @@ private fun SelfCheckDialog(onClose: () -> Unit) {
                 }
             }
         },
-        confirmButton = { TextButton({ scope.launch { Engine.selfCheck() } }, enabled = !running) { Text(if (results.isEmpty()) "Run" else "Run again", color = a.primary) } },
-        dismissButton = { TextButton(onClose, enabled = !running) { Text("Close", color = a.muted) } },
+        confirmButton = { TextButton({ scope.launch { Engine.selfCheck() } }, Modifier.focusBorder(), enabled = !running) { Text(if (results.isEmpty()) "Run" else "Run again", color = a.primary) } },
+        dismissButton = { TextButton(onClose, Modifier.focusBorder(), enabled = !running) { Text("Close", color = a.muted) } },
     )
 }

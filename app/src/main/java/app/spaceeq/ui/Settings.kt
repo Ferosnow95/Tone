@@ -1,5 +1,13 @@
 package app.spaceeq.ui
 
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,10 +59,13 @@ fun SettingsScreen(onClose: () -> Unit) {
     val a = LocalAccent.current
     val ui by Engine.ui.collectAsState()
     BackHandler(onBack = onClose)
-    Box(Modifier.fillMaxSize().background(a.bg).statusBarsPadding().clickable(enabled = false) {}) {
+    val back = remember { FocusRequester() }
+    val pad = padInUse()
+    LaunchedEffect(pad) { if (pad) runCatching { back.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(a.bg).statusBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).clickable(enabled = false) {}) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClose).semantics { contentDescription = "Back" }, contentAlignment = Alignment.Center) {
+                Box(Modifier.focusRequester(back).size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClose).semantics { contentDescription = "Back" }, contentAlignment = Alignment.Center) {
                     SvgIcon("M15 5l-7 7 7 7", a.text, size = 24.dp)
                 }
                 Text("Settings", color = a.text, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)

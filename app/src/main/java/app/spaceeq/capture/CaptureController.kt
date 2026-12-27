@@ -246,7 +246,7 @@ object CaptureController {
         engine = e; runningUids = uids; plan = null
         meterMath.reset()
         Engine.captureLive = true; Engine.captureSession = sessionId
-        ReassertLog.add("capture", sessionId, null, "capture started", apps.filterValues { it in uids }.keys.joinToString())
+        ReassertLog.add("capture", sessionId, null, "capture started", "helper uid ${c.helperUid}; " + apps.filterValues { it in uids }.keys.joinToString())
         Engine.requestPoll()
     }
 

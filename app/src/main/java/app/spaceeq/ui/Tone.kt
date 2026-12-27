@@ -72,7 +72,7 @@ fun ToneScreen(chip: String?, scroll: ScrollState = rememberScrollState(), heade
     }
 
     Column(Modifier.verticalScroll(scroll).padding(bottom = navClearance())) {
-        if (header) ScreenHeader("Tone", "Drag the points to shape it", chip) else Spacer(Modifier.height(18.dp))
+        if (header) ScreenHeader("Tone", "Drag the points to shape it", chip) else Spacer(Modifier.height(topGap()))
         Panes(left = {
             Card { HeaderSwitch("Tone effects", sw.tone, { Engine.setToggle(Toggle.TONE, it) }, "Master switch for everything on this screen") }
             Card(Modifier.alpha(if (sw.eqOn) 1f else .55f)) {

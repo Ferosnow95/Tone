@@ -32,7 +32,16 @@ enum class PlayerState { PROCESSED, WAITING, BLOCKED, OFF }
 data class PlayerRow(val pkg: String, val label: String, val session: Int?, val sampleRate: Int?, val state: PlayerState, val blockedBy: String? = null, val engine: EngineKind = EngineKind.SYSTEM)
 data class Conflict(val holderPkg: String, val holderPid: Int, val effect: String, val session: Int, val targetPkg: String)
 data class OutputInfo(val route: RouteInfo, val mixerRate: Int?, val codec: String?)
-data class SamsungInfo(val dolby: Boolean?, val soundAliveActive: Boolean?, val dolbyProfile: Int?)
+data class SamsungInfo(val dolby: Boolean?, val soundAliveActive: Boolean?, val dolbyProfile: Int?) {
+    /** The line about Samsung's own processing, or null on a device that shows no trace of it. */
+    fun line(): String? {
+        if (dolby == null && soundAliveActive != true) return null
+        return listOfNotNull(
+            dolby?.let { if (it) "Dolby Atmos on" else "Dolby Atmos off" },
+            soundAliveActive?.let { if (it) "SoundAlive active" else "SoundAlive idle" },
+        ).joinToString(" · ")
+    }
+}
 
 private data class Player(val pkg: String, val uid: Int, val session: Int?, val usageOk: Boolean, val fp: Fingerprint?, val usage: String = "?")
 

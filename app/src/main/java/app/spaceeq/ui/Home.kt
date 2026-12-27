@@ -1,6 +1,8 @@
 package app.spaceeq.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import app.spaceeq.core.VizMath
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.semantics.contentDescription
@@ -58,10 +60,11 @@ object Fmt {
 /** Name of the room (or applied style) and the amount, as shown by the hero. */
 private fun heroTitle(p: Profile) = "${p.styleLabel ?: p.space.room.label} · ${p.space.amount}%"
 
-/** The hero with its title, output line and on/off button: stacked on narrow panes, side by side otherwise. */
+/** Room and amount, the output with its codec, and a warning or waiting note when there is one. */
+class SpaceSummary(val title: String, val output: String, val status: String?, val conflict: Boolean, val processing: Boolean)
+
 @Composable
-fun Hero(dial: Dp, sideBySide: Boolean, modifier: Modifier = Modifier) {
-    val a = LocalAccent.current
+fun spaceSummary(): SpaceSummary {
     val profile by Engine.profile.collectAsState()
     val enabled by Engine.enabled.collectAsState()
     val players by Engine.players.collectAsState()
@@ -70,7 +73,6 @@ fun Hero(dial: Dp, sideBySide: Boolean, modifier: Modifier = Modifier) {
     val out by Engine.output.collectAsState()
     val route by Engine.route.collectAsState()
     val current by Engine.currentApp.collectAsState()
-    val ui by Engine.ui.collectAsState()
     val processed = players.firstOrNull { it.state == PlayerState.PROCESSED }
     val conflict = conflicts.firstOrNull()
     val video = players.firstOrNull { it.pkg == current }?.let { it.engine == EngineKind.SYSTEM && "youtube" in it.pkg } == true
@@ -82,26 +84,41 @@ fun Hero(dial: Dp, sideBySide: Boolean, modifier: Modifier = Modifier) {
         playing -> "Attaching…"
         else -> "Waiting for audio"
     }
-    val title = heroTitle(profile)
-    val align = if (sideBySide) TextAlign.Start else TextAlign.Center
-    val dialView: @Composable () -> Unit = {
-        HeroDial(dial, profile.space.amount, title, ui, enabled, processed != null, { v -> Engine.updateProfile { p -> p.copy(space = p.space.copy(amount = v)) } })
-    }
-    val words: @Composable (Modifier) -> Unit = { m ->
-        Column(m, horizontalAlignment = if (sideBySide) Alignment.Start else Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, color = a.text, fontSize = 26.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, textAlign = align)
-            Text(output, color = a.muted, fontSize = 14.sp, textAlign = align)
-            if (status != null) Text(status, color = if (conflict != null) Accents.WARNING.primary else a.muted, fontSize = 13.sp, textAlign = align)
-            Box(
-                Modifier.padding(top = 8.dp).heightIn(min = 44.dp).widthIn(min = 76.dp).clip(RoundedCornerShape(22.dp)).background(if (enabled) a.primary else a.surfaceHigh)
-                    .clickable(role = Role.Switch) { Engine.setEnabled(!enabled) }.semantics { stateDescription = if (enabled) "On" else "Off"; contentDescription = "Tone" }
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) { Text(if (enabled) "On" else "Off", color = if (enabled) a.onPrimary else a.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+    return SpaceSummary(heroTitle(profile), output, status, conflict != null, processed != null)
+}
+
+/** The master on/off button. */
+@Composable
+fun PowerPill(modifier: Modifier = Modifier) {
+    val a = LocalAccent.current
+    val enabled by Engine.enabled.collectAsState()
+    Box(
+        modifier.heightIn(min = 48.dp).widthIn(min = 64.dp).clip(RoundedCornerShape(24.dp)).background(if (enabled) a.primary else a.surfaceHigh)
+            .clickable(role = Role.Switch) { Engine.setEnabled(!enabled) }.semantics { stateDescription = if (enabled) "On" else "Off"; contentDescription = "Tone" }
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(if (enabled) "On" else "Off", color = if (enabled) a.onPrimary else a.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+}
+
+/** The hero with its title, output line and on/off button, for the folded Home. */
+@Composable
+fun Hero(dial: Dp, modifier: Modifier = Modifier) {
+    val a = LocalAccent.current
+    val profile by Engine.profile.collectAsState()
+    val enabled by Engine.enabled.collectAsState()
+    val ui by Engine.ui.collectAsState()
+    val s = spaceSummary()
+    fun setAmount(v: Int) = Engine.updateProfile { p -> p.copy(space = p.space.copy(amount = v)) }
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        HeroDial(dial, profile.space.amount, s.title, ui, enabled, s.processing, ::setAmount,
+            Modifier.padAdjust({ setAmount(VizMath.step(Engine.profile.value.space.amount, it)) }, Engine::endGesture).focusable())
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(s.title, color = a.text, fontSize = 26.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            Text(s.output, color = a.muted, fontSize = 14.sp, textAlign = TextAlign.Center)
+            if (s.status != null) Text(s.status, color = if (s.conflict) Accents.WARNING.primary else a.muted, fontSize = 13.sp, textAlign = TextAlign.Center)
+            PowerPill(Modifier.padding(top = 8.dp))
         }
     }
-    if (sideBySide) Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) { dialView(); words(Modifier.weight(1f)) }
-    else Column(modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { dialView(); words(Modifier.fillMaxWidth()) }
 }
 
 /** The Space presets and the three effect tiles with their on/off (long press). */
@@ -123,7 +140,7 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, scroll: ScrollState = 
         val first = maxHeight - 40.dp
         Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = navClearance())) {
             HomeHeader(headerChip)
-            Column(Modifier.fillMaxWidth().heightIn(min = first.coerceAtLeast(0.dp)).padding(bottom = 80.dp), verticalArrangement = Arrangement.Center) { Hero(dial, sideBySide = false) }
+            Column(Modifier.fillMaxWidth().heightIn(min = first.coerceAtLeast(0.dp)).padding(bottom = 80.dp), verticalArrangement = Arrangement.Center) { Hero(dial) }
             HomeExtras(onOpen)
         }
     }
@@ -131,15 +148,15 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, scroll: ScrollState = 
 
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-fun HomeHeader(chip: String) {
+fun HomeHeader(chip: String, slim: Boolean = false) {
     val a = LocalAccent.current
     val st = rememberDebugState()
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = if (slim) 8.dp else 20.dp, end = if (slim) 0.dp else 8.dp, top = if (slim) 0.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Tone", color = a.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
             modifier = Modifier.combinedClickable(onLongClick = { st.menu = true }, onClick = {}))
         Box(Modifier.weight(1f).padding(start = 8.dp, end = 4.dp), contentAlignment = Alignment.CenterEnd) { AppChip(chip) }
         val open = LocalOpenSettings.current
-        Box(Modifier.size(40.dp).clip(androidx.compose.foundation.shape.CircleShape).clickable(role = Role.Button, onClick = open).semantics { contentDescription = "Settings" }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(if (slim) 48.dp else 40.dp).clip(androidx.compose.foundation.shape.CircleShape).clickable(role = Role.Button, onClick = open).semantics { contentDescription = "Settings" }, contentAlignment = Alignment.Center) {
             SvgIcon(Icons24.SETTINGS, a.text, size = 22.dp)
         }
         Box { OverflowButton(st); DebugMenu(st) }

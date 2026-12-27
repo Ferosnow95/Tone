@@ -70,6 +70,7 @@ fun AutoEqPicker(forDevice: DeviceChoice?, onDismiss: () -> Unit) {
     val results = remember(index, query) { index?.let { AutoEqParser.search(it, query) } ?: emptyList() }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box {
         Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().padding(12.dp).clip(RoundedCornerShape(28.dp)).background(a.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -103,6 +104,8 @@ fun AutoEqPicker(forDevice: DeviceChoice?, onDismiss: () -> Unit) {
                 }
             }
         }
+        Box(Modifier.matchParentSize()) { FocusRing() }
+        }
     }
 }
 
@@ -118,6 +121,7 @@ fun AutoEqEditor(key: String, onDismiss: () -> Unit) {
     var open by remember { mutableStateOf(-1) }
     fun setFilter(i: Int, f: ParamFilter) = Engine.editAutoEq(key) { p -> p.withFilters(p.filters.toMutableList().also { it[i] = f }) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box {
         Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().padding(12.dp).clip(RoundedCornerShape(28.dp)).background(a.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -153,6 +157,8 @@ fun AutoEqEditor(key: String, onDismiss: () -> Unit) {
                 }
             }
         }
+        Box(Modifier.matchParentSize()) { FocusRing() }
+        }
     }
 }
 
@@ -174,6 +180,7 @@ fun DdcPicker(onDismiss: () -> Unit) {
     }
     val results = remember(index, query) { index?.let { app.spaceeq.core.DdcIndex.search(it, query) } ?: emptyList() }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box {
         Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().padding(12.dp).clip(RoundedCornerShape(28.dp)).background(a.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -200,6 +207,8 @@ fun DdcPicker(onDismiss: () -> Unit) {
                     }
                 }
             }
+        }
+        Box(Modifier.matchParentSize()) { FocusRing() }
         }
     }
 }

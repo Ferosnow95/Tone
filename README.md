@@ -3,6 +3,10 @@
 Reverb, virtualization, AutoEQ headphone correction and a multiband dynamics chain for all media playback on a non-rooted Android phone.
 Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
 
+## 0.3.1.1
+
+A visualizer that sets the Space amount in place of the unfolded hero, a layout with a side rail for low landscape windows (handhelds such as the AYN Odin 3), gamepad control (D-pad or stick to move, A to select, B to go back, L1/R1 for tabs, hold X for the original), and capture support where Shizuku runs as root.
+
 ## 0.3.1
 
 New interface; the audio engines are unchanged apart from read-only taps for the graph.

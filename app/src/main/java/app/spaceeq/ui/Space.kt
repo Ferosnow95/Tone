@@ -1,5 +1,6 @@
 package app.spaceeq.ui
 
+import app.spaceeq.core.LayoutKind
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -54,14 +55,17 @@ import kotlin.math.roundToInt
 /** Two columns on wide screens (the Fold's inner display), one column otherwise. */
 @Composable
 fun Panes(left: @Composable () -> Unit, right: @Composable () -> Unit) {
+    val compact = LocalLayout.current == LayoutKind.COMPACT
+    val gap = if (compact) 8.dp else 12.dp
+    val side = if (compact) 8.dp else 16.dp
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxWidth >= 600.dp) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { left() }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { right() }
+            Row(Modifier.fillMaxWidth().padding(horizontal = side), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gap)) { left() }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gap)) { right() }
             }
         } else {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { left(); right() }
+            Column(Modifier.padding(horizontal = side), verticalArrangement = Arrangement.spacedBy(gap)) { left(); right() }
         }
     }
 }
@@ -81,7 +85,7 @@ fun SpaceScreen(chip: String?, scroll: ScrollState = rememberScrollState(), head
 
     val ui by Engine.ui.collectAsState()
     Column(Modifier.verticalScroll(scroll).padding(bottom = navClearance())) {
-        if (header) ScreenHeader("Space", "Room and stage around your music", chip) else Spacer(Modifier.height(18.dp))
+        if (header) ScreenHeader("Space", "Room and stage around your music", chip) else Spacer(Modifier.height(topGap()))
         Panes(left = {
             Card { HeaderSwitch("Space effects", sw.space, { Engine.setToggle(Toggle.SPACE, it) }, "Master switch for reverb and virtualizer") }
             Card {
@@ -132,7 +136,8 @@ fun SpaceScreen(chip: String?, scroll: ScrollState = rememberScrollState(), head
                 Text("These settings are saved for ${route.cls.label.lowercase()} and switch automatically with the output.", color = a.muted, fontSize = 12.sp)
             }
             CaptureOnlyCard()
-            Card {
+            // the hero is only on the folded Home; elsewhere the shape is chosen in Settings
+            if (LocalLayout.current == LayoutKind.FOLDED) Card {
                 H2("Hero shape")
                 HeroShapeChips(ui.hero)
             }
