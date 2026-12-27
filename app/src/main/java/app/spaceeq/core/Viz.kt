@@ -88,6 +88,7 @@ object Viz {
                     while (isActive) {
                         val now = System.currentTimeMillis()
                         if (v.getWaveForm(wave) == Visualizer.SUCCESS && v.getFft(fft) == Visualizer.SUCCESS) {
+                            SpectrumTap.offerVisualizer(fft, sr, now)
                             val m = measure(wave, fft, sr)
                             cur = smooth(cur, m)
                             frame.value = cur

@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import app.spaceeq.core.ReassertLog
+import app.spaceeq.core.SpectrumTap
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import me.timschneeberger.rootlessjamesdsp.interop.JdspImpResToolbox
 import java.io.FileInputStream
@@ -232,6 +233,7 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
                 }
                 if (fadeIn > 0f) fadeIn = BlockMath.crossfade(mixed, silence, FRAMES, fadeIn, 0f, FADE)
                 for (i in mixed.indices) mixed[i] = mixed[i].coerceIn(-1f, 1f)
+                if (SpectrumTap.wanted) SpectrumTap.ring.writeStereo(mixed, FRAMES)
                 BlockMath.peaks(mixed, FRAMES, outPeak)
                 raise(4, outPeak[0]); raise(5, outPeak[1])
 
