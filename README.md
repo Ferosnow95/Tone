@@ -10,6 +10,7 @@
 - **A live graph you can grab.** The spectrum moves behind the curve while you drag points on it. Left and right meters show which side is clipping.
 - **Made for your headphones.** AutoEQ and DDC corrections are remembered per output and switch when it connects.
 - **Over 20 effects.** From a simple bass slider to a 32 band parametric EQ, a multiband compander and LiveProg scripts.
+- **Swipe between pages.** Drag sideways anywhere that isn't a slider or the graph.
 - **Compare honestly.** Hold one button to hear the original.
 - **Fits the screen.** Separate layouts for phones, unfolded foldables and landscape handhelds, with gamepad control.
 
@@ -68,13 +69,13 @@ Something not working? **Settings > About and diagnostics** has the event log an
 
 ## Status
 
-0.3.2 is the current development version. Its new effects pass the automated and host audio checks and are now being tried on devices. Saved presets, backup and a larger convolver library come next.
+0.3.2.1 is the current development version. Its new effects pass the automated and host audio checks and are now being tried on devices. Saved presets, backup and a larger convolver library come next.
 
 ## Build
 
 ```
 ./gradlew :app:testDebugUnitTest   # unit tests; also renders the screens to app/build/shots
-./gradlew :app:dist                # signed release at dist/Tone-0.3.2.apk
+./gradlew :app:dist                # signed release at dist/Tone-0.3.2.1.apk
 tools/run_dsp_tests.sh             # builds the native engine for the host and checks it
 ```
 

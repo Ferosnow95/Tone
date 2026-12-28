@@ -547,4 +547,43 @@ class ScreenShots {
     @Test @Config(sdk = [37], qualifiers = FOLDED) fun settingsApps() = settingsPage("settings-apps", "Apps")
     @Test @Config(sdk = [37], qualifiers = FOLDED) fun settingsAbout() = settingsPage("settings-about", "About and diagnostics")
     @Test @Config(sdk = [37], qualifiers = FOLDED) fun pipelineCapture() = shot("pipeline-capture", 3, then = { everything() }, check = { app.spaceeq.core.FxStatus.clear() })
+
+    // ---- swiping between tabs ----
+    private fun drag(node: String, from: Float, to: Float) =
+        rule.onNodeWithText(node).performTouchInput { swipe(Offset(centerX + from, centerY), Offset(centerX + to, centerY), 200) }
+    private fun settleSwipe() = repeat(3) { shadowOf(Looper.getMainLooper()).idle(); rule.mainClock.advanceTimeBy(500) }
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun swipeTurnsThePage() = shot("swipe-to-space", 2, then = {
+        drag("Tone effects", 100f, -400f); settleSwipe()
+        assertTrue(exists("Space effects")); assertTrue(!exists("Tone effects"))
+        drag("Space effects", -50f, 450f); settleSwipe()
+        assertTrue(exists("Tone effects")); assertTrue(!exists("Space effects"))
+        // a slow, short pull goes back
+        rule.onNodeWithText("Tone effects").performTouchInput { swipe(center, center + Offset(-120f, 0f), 2500) }; settleSwipe()
+        assertTrue(exists("Tone effects")); assertTrue(!exists("Space effects"))
+        drag("Tone effects", 100f, -400f); settleSwipe()
+    })
+
+    /** Halfway: both pages are on screen, side by side. */
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun swipeHalfway() = shot("swipe-halfway", 2, then = {
+        rule.onNodeWithText("Tone effects").performTouchInput { down(center); repeat(10) { moveBy(Offset(-38f, 0f)) } }
+    }, check = { assertTrue(exists("Tone effects")); assertTrue(exists("Space effects")) })
+
+    @Test @Config(sdk = [37], qualifiers = UNFOLDED) fun swipeHalfwayUnfolded() = shot("swipe-halfway-unfolded", 2, then = {
+        rule.onNodeWithText("Tone effects").performTouchInput { down(center); repeat(10) { moveBy(Offset(-38f, 0f)) } }
+    }, check = { assertTrue(exists("Space effects")) })
+
+    /** A slider keeps its own drag. */
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun swipeOnSliderMovesTheSlider() = shot("swipe-slider", 2, then = {
+        val before = Engine.profile.value.tone.depth
+        rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))[0].performTouchInput { swipe(Offset(width * .7f, centerY), Offset(width * .1f, centerY), 200) }; settleSwipe()
+        assertTrue(exists("Tone effects")); assertTrue(!exists("Space effects"))
+        assertTrue("$before", Engine.profile.value.tone.depth < before)
+    })
+
+    /** The docked graph keeps its drags too. */
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun swipeOnGraphStays() = shot("swipe-graph", 2, then = {
+        rule.onNodeWithContentDescription("250 hertz band").performTouchInput { swipe(center, center + Offset(-300f, 0f), 200) }; settleSwipe()
+        assertTrue(exists("Tone effects")); assertTrue(!exists("Space effects"))
+    })
 }

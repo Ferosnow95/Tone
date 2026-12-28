@@ -13,8 +13,8 @@ android {
         applicationId = "app.spaceeq"
         minSdk = 29
         targetSdk = 37
-        versionCode = 18
-        versionName = "0.3.2"
+        versionCode = 19
+        versionName = "0.3.2.1"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake {

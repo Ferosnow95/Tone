@@ -22,7 +22,6 @@ import app.spaceeq.core.GamepadKeys
 import app.spaceeq.core.LayoutKind
 import app.spaceeq.core.Layouts
 import kotlinx.coroutines.delay
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -184,7 +183,7 @@ private fun Screens(tab: Int, onTab: (Int) -> Unit, chip: String, covered: Boole
     val pad = padInUse()
     LaunchedEffect(pad, tab, covered) {
         if (!pad || covered) return@LaunchedEffect
-        // after the crossfade has dropped the old tab
+        // after the old tab has slid away
         delay(350)
         // on the nav it follows the selection, as after L1 or R1; elsewhere it stays where it is
         if (!focusInside || focusOnNav) runCatching { home.requestFocus() }
@@ -216,13 +215,16 @@ private fun Screens(tab: Int, onTab: (Int) -> Unit, chip: String, covered: Boole
             val extra = if (docked) (navHeight - NAV_HEIGHT).coerceAtLeast(0.dp) else 0.dp
             val onHeight: (Int) -> Unit = { navHeight = with(density) { it.toDp() } }
 
+            val still = Engine.ui.collectAsState().value.reduceMotion
+            val pages: @Composable (@Composable (Int) -> Unit) -> Unit = { page -> SwipePages(shown, Nav.order(twoPane), onTab, !covered, still, page) }
+
             CompositionLocalProvider(LocalDockExtra provides extra, LocalLayout provides layout) {
                 if (compact) Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                     NavRail(shown, onTab, home, navFocus)
                     CompactPane(chip, Modifier.weight(.52f).fillMaxHeight())
                     Box(Modifier.weight(.48f).fillMaxHeight()) {
                         CompositionLocalProvider(LocalNavClearance provides 8.dp) {
-                            Crossfade(shown, label = "pane") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = true) }
+                            pages { t -> Screen(t, onTab, chip, scrolls[t], twoPane = true) }
                         }
                     }
                 } else {
@@ -230,9 +232,9 @@ private fun Screens(tab: Int, onTab: (Int) -> Unit, chip: String, covered: Boole
                         if (wide) Row(Modifier.fillMaxSize()) {
                             LeftPane(chip, Modifier.weight(.52f).fillMaxHeight())
                             Box(Modifier.weight(.48f).fillMaxHeight()) {
-                                Crossfade(shown, label = "pane") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = true) }
+                                pages { t -> Screen(t, onTab, chip, scrolls[t], twoPane = true) }
                             }
-                        } else Crossfade(shown, label = "tab") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = false) }
+                        } else pages { t -> Screen(t, onTab, chip, scrolls[t], twoPane = false) }
                     }
                     val bar: @Composable (Modifier) -> Unit = { m ->
                         Box(m) {

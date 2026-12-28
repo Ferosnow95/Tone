@@ -2,6 +2,10 @@
 
 How Tone works inside, and what changed in each version. The overview is in the [README](../README.md).
 
+## 0.3.2.1
+
+Swipe sideways to move between tabs. The page follows the finger; a short flick or a third of the width changes it. Sliders, the dial and the graph keep their own drags. On wide layouts the swipe belongs to the right side.
+
 ## 0.3.2
 
 The rest of libjamesdsp for captured apps, a parametric equaliser, and reorganised menus. Profiles from 0.3.1.1 load unchanged and sound the same: every new effect starts off.
