@@ -1,130 +1,86 @@
 # Tone
 
-Reverb, virtualization, AutoEQ headphone correction and a multiband dynamics chain for all media playback on a non-rooted Android phone.
-Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
+**System-wide sound shaping for Android: equaliser, headphone correction, reverb, surround and dynamics for the music, video and games you already play.** No root needed.
 
-## 0.3.2
+![Tone unfolded with the live graph beside the effects, and the Home screen on a phone](docs/images/hero.png)
 
-The rest of libjamesdsp for captured apps, a parametric equaliser, and reorganised menus. Profiles from 0.3.1.1 load unchanged and sound the same: every new effect starts off.
+## Highlights
 
-### Getting around
-- **Tabs.** Home (narrow screens only), Tone, Space and Dynamics. The chip with the app's name opens Pipeline, whose tiles run in processing order.
-- **Cards.** One per effect, with its switch and a line saying what it is set to. An effect set to nothing starts closed and says "Off".
-- **Needs capture.** While the current app uses system effects, the capture-only cards are gathered under this heading with a button to switch the app over.
-- **Docked graph (cover screen).** Tap or drag the handle to fold it into a strip with a small curve, and back; the choice is remembered. Dynamics shows the strip.
-- **Settings.** Appearance, Apps, Saved outputs, About and diagnostics, each on its own page.
-- **Gamepad.** D-pad or stick to move, A to select, B back, L1/R1 tabs, hold X for the original. On the graph, A starts editing: left/right and up/down move between points and change gain. In parametric mode left/right is frequency, up/down gain, L2/R2 width, Y (or A) the next point.
+- **Works with the apps you use.** Music apps such as Spotify run through Tone's own audio engine. Video and games use Android's built-in effects, which keep picture and sound in sync. You can choose per app.
+- **A live graph you can grab.** The spectrum moves behind the curve while you drag points on it. Left and right meters show which side is clipping.
+- **Made for your headphones.** AutoEQ and DDC corrections are remembered per output and switch when it connects.
+- **Over 20 effects.** From a simple bass slider to a 32 band parametric EQ, a multiband compander and LiveProg scripts.
+- **Compare honestly.** Hold one button to hear the original.
+- **Fits the screen.** Separate layouts for phones, unfolded foldables and landscape handhelds, with gamepad control.
 
-### Effects
-| Screen | Effect | Apps on system effects |
+## Shape the tone
+
+![Parametric EQ with separate curves for the left and right channel](docs/images/parametric.png)
+
+Start with V-shape, U-shape, Flat or Custom, or switch to **Parametric** for up to 32 filters: peak, shelf, pass and notch, on both channels or just one. Drag a point for frequency and gain, pinch for width, long-press to add another. The solid line is the left channel, the dashed line the right.
+
+## Every effect in its own card
+
+![Cards for the multiband compander, virtual bass, volume-aware loudness, reverb, virtualizer and crossfeed](docs/images/cards.png)
+
+| | All apps | Apps on the capture engine |
 |---|---|---|
-| Tone | EQ curve: Simple (ten points) or Parametric (up to 32 peak, shelf, pass and notch filters; both, left or right). Parametric replaces the ten points | yes, as a 30 band curve, left and right averaged |
-| Tone | Bass, Loudness, Balance, AutoEQ, target and tilt | yes |
-| Tone | DDC (`.vdc`; captured apps run the file's own filters when it has 44.1 and 48 kHz sets) | yes, as a 30 band curve |
-| Tone | Virtual bass, Volume-aware loudness, Hearing match | no |
-| Space | Reverb (adjustable) and Virtualizer | yes |
-| Space | Reverb studio presets, Depth surround, Crossfeed, Stereo widening, Convolver (as is, trimmed, minimum phase; level normalising) | no |
-| Dynamics | Compressor and night mode, Dynamic bass, Analog warmth, Limiter and preamp | yes (preamp trim: capture) |
-| Dynamics | Multiband compander (seven bands), Vacuum tube, Ear safety, Scripts (LiveProg) | no |
+| **Tone** | EQ curve, bass, loudness, balance, AutoEQ, target curves and tilt, DDC | Exact parametric EQ and DDC filters, virtual bass, volume-aware loudness, hearing match |
+| **Space** | Adjustable reverb, virtualizer, one-tap styles | Studio reverb presets, depth surround, crossfeed, stereo widening, convolver with your own impulse responses |
+| **Dynamics** | Compressor, night mode, dynamic bass, analog warmth, limiter | Multiband compander, vacuum tube, ear safety, 23 LiveProg scripts plus import |
 
-- **Parametric EQ on the graph.** Drag a point sideways for frequency and up or down for gain, pinch for width, long-press empty space to add, double tap to zero. The editor for the selected point is in the EQ curve card. "Start from my simple curve" turns the ten points into filters.
-- **One script at a time.** Depth surround is the bundled `depthsurround.eel`, so it and the Scripts card switch each other off.
-- **Hearing match.** A guided test per headphone, ear by ear; boosts of 0 to 8 dB with a matching cut so nothing gets louder. It is not a medical test, not an audiogram and not a hearing aid.
-- **Ear safety.** A weekly dose estimate after WHO / ITU-T H.870 (80 dBA for 40 hours is 100 %), with reminders, a spike guard and an automatic guard. It is computed from the digital signal and an assumed headphone loudness: an estimate, not a measurement.
-- **A/B.** "Hold: original" bypasses all of it. Styles leave the new effects as they are. The style formerly called "Depth surround" is now "Wide stage".
+On all other apps the parametric EQ and DDC run as a close 30 band curve.
 
-## 0.3.1.1
+## On the phone
 
-A visualizer that sets the Space amount in place of the unfolded hero, a layout with a side rail for low landscape windows (handhelds such as the AYN Odin 3), gamepad control (D-pad or stick to move, A to select, B to go back, L1/R1 for tabs, hold X for the original), and capture support where Shizuku runs as root.
+![Tone, Space, the hearing match test and the script picker on a phone](docs/images/phones.png)
 
-## 0.3.1
+- **Hearing match** plays faint tones to each ear and builds a gentle correction for that pair of headphones. It is not a medical test.
+- **Ear safety** estimates your weekly listening dose and can turn loud passages down. The numbers are estimates, not measurements.
 
-New interface; the audio engines are unchanged apart from read-only taps for the graph.
+## On a handheld
 
-- Live graph, docked in the navigation bar on the cover screen and on the left when unfolded. It shows the combined response of everything applied. Drag one of the ten band points to change its gain, double tap to set it to 0 dB.
-- Spectrum on the graph (bars, filled, line or off; behind or over the curve; speed; peak hold), from the capture engine's output or from the Visualizer for system-effect apps.
-- Left and right meters beside the graph on the capture engine, with "Lower preamp" when a channel goes over. System effects give no per-channel levels, so no meters are shown there.
-- "Hold: original" under the graph.
-- Five hero shapes (Cookie, Pebble, Clover, Burst, Ripple), filled to the Space amount.
+![Landscape layout with a side rail](docs/images/handheld.png)
 
-Screen renders for review are written to `app/build/shots` by `./gradlew :app:testDebugUnitTest`.
+D-pad or stick to move, A to select, B to go back, L1/R1 for tabs, hold X for the original. On the parametric graph the D-pad moves the point and L2/R2 change its width.
 
-## How it works
-- Finds audio sessions from `OPEN/CLOSE_AUDIO_EFFECT_CONTROL_SESSION` broadcasts and by polling
-  `dumpsys media.audio_flinger` / `dumpsys audio` through a Shizuku user service (every 2 s while something plays).
-- Per session it holds insert effects at maximum priority: EnvironmentalReverb (insert descriptor
-  `c7a511a0-a3bb-11df-860e-0002a5d5c51b`, created by reflection), Virtualizer, DynamicsProcessing
-  (30-band third-octave pre-EQ with every EQ layer summed into it, a 4-band compressor, a 30-band post-EQ and a limiter) and LoudnessEnhancer.
-- Effects stay alive for 15 s after a session closes. Parameters and the enabled state are re-asserted within
-  about 100 ms of an OPEN, a thread/track change, a route change, or a lost enable/control callback. A 3 s watchdog
-  checks the dump (present, enabled, our pid holds control). Every re-assert is logged; long-press the Pipeline
-  button to view or export the log.
-- Settings are stored separately for headphones and speaker.
+## Two engines
+
+| | Capture | System |
+|---|---|---|
+| **Used for** | Music apps | Video, games and everything else |
+| **How** | Tone takes the app's audio, processes it at 48 kHz float with libjamesdsp and plays it back | Android's own effects are attached to the app's audio |
+| **Effects** | All | The "All apps" column above |
+| **Delay** | Some, which is why video stays on System | No capture delay |
+
+**Auto** picks for you. If capture is not available, the app falls back to system effects and Tone shows the reason with a Retry button.
+
+## Getting started
+
+Needs Android 10 or later, a 64-bit ARM device and [Shizuku](https://shizuku.rikka.app/).
+
+1. Start Shizuku, then allow Tone in the setup screen.
+2. Tap **Grant** to give Tone the access it needs for finding audio sessions and drawing the spectrum.
+3. Allow notifications.
+4. Optional: turn on **Device broadcast status** in Spotify.
+
+Something not working? **Settings > About and diagnostics** has the event log and a self-check.
+
+## Status
+
+0.3.2 is the current development version. Its new effects pass the automated and host audio checks and are now being tried on devices. Saved presets, backup and a larger convolver library come next.
 
 ## Build
+
 ```
-./gradlew :app:testDebugUnitTest
-./gradlew :app:dist          # signed, minified release at dist/Tone-0.3.2.apk (arm64-v8a; needs the NDK and CMake named in app/build.gradle.kts)
+./gradlew :app:testDebugUnitTest   # unit tests; also renders the screens to app/build/shots
+./gradlew :app:dist                # signed release at dist/Tone-0.3.2.apk
+tools/run_dsp_tests.sh             # builds the native engine for the host and checks it
 ```
-The signing key is `app/keystore/spaceeq.jks` (passwords in `app/build.gradle.kts`).
 
-## First run
-1. Start Shizuku, then allow Tone in the setup screen.
-2. Tap "Grant" to self-grant DUMP and microphone (used by the visualizer).
-3. Allow notifications.
-4. Optional: turn on Spotify's "Device broadcast status".
+Kotlin, Jetpack Compose and Material 3 Expressive, with a native engine in C. The NDK and CMake versions are named in `app/build.gradle.kts`.
 
-## Diagnostics
-Long-press the title on Home, or use the overflow icon: Share diagnostics (zip: event log, settings with the
-mapped engine values, every parameter write with return code and readback, DynamicsProcessing as applied, raw
-dumpsys, filtered logcat, device info), Event log, Verbose logging (logs each change from UI value to written
-value, readback and a Visualizer level before and after) and Self-check (each effect at maximum against bypass).
-
-## Capability probe and switches (0.1.2)
-
-On the first effect creation per device the app probes each reverb parameter (write plus readback, bisecting min and max), the virtualizer strength, loudness gain and DynamicsProcessing band gain. Results are cached per device, shown in the diagnostics (capabilities.json), and every mapped value is clamped to them. Re-probe from the overflow menu. Every effect and the Tone and Space groups have their own on/off switch, stored per device profile.
-
-Virtualizer modes follow the output by default (Auto: headphones, Bluetooth and wired are binaural, the speaker is transaural). A mode the device refuses is remembered per output and the effect falls back to its own automatic mode.
-
-## 0.2.0 / 0.2.1
-
-All of it runs inside the existing per-session DynamicsProcessing; nothing new is attached to a session.
-
-- **AutoEQ.** Headphone profiles come from the AutoEq database (`ParametricEQ.txt`: preamp plus peak, low-shelf and high-shelf filters). The picker is searchable; the index and each profile are cached on the phone, so it works offline after the first download. Imported filters can be edited (preamp, type, frequency, gain, Q, add or remove). The profile is remembered per output (Bluetooth address, falling back to the device name) and switches when that output connects. It is one layer of the pre-EQ, summed with your own curve.
-- **Target curves and tilts.** Harman, Neutral and Harman + bass, plus bass tilt and treble tilt (+-6 dB). With an AutoEQ profile active a target only adds its difference to Harman, which those profiles already contain.
-- **Bass tuner and balance.** Low-shelf corner frequency (40 to 250 Hz) with the bass amount; left/right balance through the per-channel input gain.
-- **Effect styles.** Depth surround, Club, Live stage and Intimate: one tap sets the room, virtualizer and a few tone settings. Editing any of them clears the highlight.
-- **Dynamics.** Four-band compressor with a Night mode (strong compression, makeup gain, tighter limiter, noise gate), dynamic bass (a low-band lift that is compressed away towards full scale), analog warmth (low-mid lift and slight high-shelf rolloff in the post-EQ, plus a soft compressor on the mid bands).
-- **ViPER DDC library.** A searchable picker (like AutoEQ) lists about 490 community `.vdc` files from jadilson12/Viper4Android-presets and programminghoch10/ViPER4AndroidRepackaged. The list is bundled with the app (Refresh re-reads it with one GitHub tree call per collection); a file is downloaded once when chosen and cached. The choice is remembered per headphone output like AutoEQ. "Import file" still loads a `.vdc` from storage. The biquad cascade is evaluated on the equaliser band grid, which keeps magnitude only, so narrow notches and phase are approximated. Coefficients are read as 1 - a1 z^-1 - a2 z^-2, checked against all 940 files in those collections.
-- **Layout.** On the unfolded screen (window width 600 dp or more) the dial stays on the left and Space, Tone or Pipeline fills the right.
-- **Font.** Google Sans Flex (SIL OFL 1.1, `licenses/GoogleSansFlex-OFL.txt`), bundled as a variable font.
-
-Every new parameter write is recorded in the event log and the diagnostics export; the Pipeline diagram shows the new stages. The app now needs the INTERNET permission, used only for the AutoEq download.
-
-## 0.2.3
-
-- AutoEQ status on the Tone screen (applied / assigned elsewhere / no profile for the current output) with one-tap assign or pick; the event log notes outputs without a profile.
-- Slider and AutoEQ editor edits preview live and reach the audio engine at most every 150 ms (and on release).
-- Per-app switches (Settings and Pipeline): media apps on by default; communication, notification and alarm audio and apps like WhatsApp, Messages, Phone, Meet and Teams off. Switching an app off releases its chains.
-- Live response curve docked in the floating nav on Space and Tone: summed pre-EQ, post-EQ and preamp, reverb and virtualizer as overlays.
-- Settings (gear on Home): hero shape motion intensity, speed, size, reduce motion, amount indicator style (arc, notch, fill, lobes), match-playing-app colours and a theme picker (Graphite, Ocean, Ember, Forest, Violet, Mono, System).
-
-## 0.3.0: a second engine
-
-Each app now has a choice in the Apps list: **Auto**, **Capture**, **System** or **Off**. Auto captures the common music
-apps and keeps system effects for everything else; earlier on/off switches carry over.
-
-- **Capture** (needs Shizuku). A helper running as the shell user registers a loopback audio policy for the chosen
-  apps only, Tone processes their audio at 48 kHz float with libjamesdsp and plays it on its own session. An app is
-  never processed by both engines. If Shizuku stops, a call or ringtone starts, or an app delivers only silence while
-  playing, capture is released and the app is heard as usual.
-- The EQ layers become one graphic equalizer, preamp and balance run before it, loudness and the limiter after.
-  Reverb, virtualizer, compressor, night mode and dynamic bass stay Android effects on Tone's output session.
-- Capture only: crossfeed, stereo widening and a convolver (bundled or imported wav, flac or irs files).
-- Home shows peak meters with clip lights, and **Hold to compare** plays the original at matched loudness (system-engine
-  apps are simply bypassed while held).
-
-`tools/run_dsp_tests.sh` builds the native engine for the host (gcc) and checks it.
+How it works inside and the version history: [docs/NOTES.md](docs/NOTES.md). The pictures on this page are rendered from the app's own screens with sample data.
 
 ## Credits and licences
 
