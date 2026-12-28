@@ -4,7 +4,7 @@ How Tone works inside, and what changed in each version. The overview is in the 
 
 ## 0.3.3.1
 
-A new signing key, kept outside the repository. Installed copies update in place; see [SIGNING.md](SIGNING.md).
+A new signing key, kept outside the repository. Versions up to 0.3.3 have to be uninstalled first, which clears their settings; see [SIGNING.md](SIGNING.md).
 
 ## 0.3.3
 
