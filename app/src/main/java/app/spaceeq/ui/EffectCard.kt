@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,18 +37,22 @@ fun cardExpanded(on: Boolean, saved: Boolean?, peeked: Boolean): Boolean = if (o
 @Composable
 fun EffectCard(
     id: String, title: String, summary: String, on: Boolean, onToggle: ((Boolean) -> Unit)?,
-    dimmed: Boolean = !on, available: Boolean = true, content: @Composable () -> Unit,
+    dimmed: Boolean = !on, available: Boolean = true, idle: Boolean = false, content: @Composable () -> Unit,
 ) {
     val a = LocalAccent.current
     val ui by Engine.ui.collectAsState()
     var peeked by rememberSaveable(id, on) { mutableStateOf(false) }
-    val expanded = available && cardExpanded(on, ui.cards[id], peeked)
+    // an effect set to nothing starts closed like one that is off; one already open stays open while it is dragged there
+    val active = on && !idle
+    val expanded = available && cardExpanded(active, ui.cards[id], peeked)
+    LaunchedEffect(expanded, idle) { if (expanded && !idle) peeked = true }
     Card(Modifier.alpha(if (dimmed || !available) .6f else 1f)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 Modifier.weight(1f).heightIn(min = 48.dp)
                     .clickable(enabled = available, role = Role.Button, onClickLabel = if (expanded) "Close $title" else "Open $title") {
-                        if (on) Engine.setUi { it.copy(cards = it.cards + (id to !expanded)) } else peeked = !expanded
+                        if (!expanded) peeked = true else peeked = false
+                        if (active) Engine.setUi { it.copy(cards = it.cards + (id to !expanded)) }
                     }.semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {

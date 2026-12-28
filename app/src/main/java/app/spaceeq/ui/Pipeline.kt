@@ -68,7 +68,6 @@ import app.spaceeq.core.Engine
 import app.spaceeq.core.PlayerRow
 import app.spaceeq.core.PlayerState
 import app.spaceeq.core.ReassertLog
-import app.spaceeq.core.Toggle
 import java.io.File
 
 @Composable
@@ -79,29 +78,15 @@ fun PipelineScreen(chip: String?, scroll: androidx.compose.foundation.ScrollStat
     val out by Engine.output.collectAsState()
     val sam by Engine.samsung.collectAsState()
     val enabled by Engine.enabled.collectAsState()
-    val s = profile.space; val t = profile.tone
     val auto by Engine.autoEq.collectAsState()
     val ddcNow by Engine.ddc.collectAsState()
-    val on = enabled
+    val route by Engine.route.collectAsState()
+    val hearings by app.spaceeq.core.FxRepo.hearing.collectAsState()
     val capture by app.spaceeq.capture.CaptureController.state.collectAsState()
     val currentApp by Engine.currentApp.collectAsState()
     val captured = players.firstOrNull { it.pkg == currentApp }?.engine == app.spaceeq.core.EngineKind.CAPTURE
-    val toneOn = profile.switches.tone
-    val stages = listOf(
-        "AutoEQ" to (on && auto != null && profile.isEffective(Toggle.AUTOEQ)),
-        "DDC" to (on && ddcNow != null && profile.isEffective(Toggle.DDC)),
-        "Target" to (on && toneOn && (t.target != app.spaceeq.core.TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f)),
-        "EQ" to (on && profile.isEffective(Toggle.EQ)),
-        "Bass" to (on && profile.isEffective(Toggle.BASS) && t.bass > 0),
-        "Balance" to (on && toneOn && t.balance != 0),
-        "Dynamics" to (on && profile.isEffective(Toggle.COMP) && (t.dynamics > 0 || t.night)),
-        "Night" to (on && profile.isEffective(Toggle.COMP) && t.night),
-        "Dyn bass" to (on && profile.isEffective(Toggle.DYNBASS) && t.dynBass > 0),
-        "Warmth" to (on && profile.isEffective(Toggle.WARMTH) && t.warmth > 0),
-        "Limit" to (on && (profile.isEffective(Toggle.LIMITER) || (profile.isEffective(Toggle.COMP) && t.night))),
-        "Reverb" to (on && profile.isEffective(Toggle.REVERB) && s.amount > 0 && s.controls.wet > 0f),
-        "Virtual" to (on && profile.isEffective(Toggle.VIRTUALIZER) && s.virtMode != app.spaceeq.core.VirtMode.OFF && s.virtStrength * s.amount > 0f),
-        "Loud" to (on && profile.isEffective(Toggle.LOUDNESS) && t.loudness > 0),
+    val stages = app.spaceeq.core.PipelineStages.build(
+        profile, enabled, captured, auto != null, ddcNow, route.key in hearings, route.cls == app.spaceeq.core.DeviceClass.SPEAKER,
     )
     val meters by app.spaceeq.capture.CaptureController.meters.collectAsState()
     Column(Modifier.verticalScroll(scroll).padding(bottom = navClearance())) {
@@ -128,7 +113,7 @@ fun PipelineScreen(chip: String?, scroll: androidx.compose.foundation.ScrollStat
                         repeat(4 - row.size) { Box(Modifier.weight(1f)) }
                     }
                 }
-                Text(if (captured) "Order: preamp and balance, graphic EQ with every layer summed in, convolver, crossfeed, widening, loudness, native limiter; then dynamics, reverb and virtualizer on Tone's output." else "Order: EQ layers (AutoEQ, DDC, target, EQ, bass) in pre-EQ, then compressor bands (dynamics, night, dynamic bass), warmth in post-EQ, limiter.", color = a.text.copy(alpha = .75f), fontSize = 11.sp)
+                Text(if (captured) "In processing order, left to right and down. Up to Limit runs in the capture engine; the rest are effects on Tone's output." else "Order: EQ layers (AutoEQ, DDC, target, EQ, bass) in pre-EQ, then compressor bands (dynamics, night, dynamic bass), warmth in post-EQ, limiter.", color = a.text.copy(alpha = .75f), fontSize = 11.sp)
             }
             meters?.let { Node("Capture output", "Limiter ${Fmt.db1(it.reductionDb)} · Underruns ${it.underruns}", null) }
             sam.line()?.let {

@@ -1,6 +1,13 @@
 package app.spaceeq.ui
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.graphics.PathEffect
+import app.spaceeq.core.PeqChannel
+import app.spaceeq.core.PeqBand
+import app.spaceeq.core.ParametricConfig
+import app.spaceeq.core.Parametric
+import app.spaceeq.core.Biquad
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -201,7 +208,12 @@ private fun LiveGraph(modifier: Modifier, comparing: Boolean) {
     val editable = live && profile.isEffective(Toggle.EQ)
     var heldRange by remember { mutableStateOf<Float?>(null) }
     val range = heldRange ?: GraphMath.range(total)
-    val points = GraphMath.points(profile.tone.gains)
+    val cfg = profile.fx.parametric
+    val para = cfg.on
+    val points = if (para) emptyList() else GraphMath.points(profile.tone.gains)
+    val curves = remember(total, cfg, live, profile.switches) { ParaCurves.of(total, cfg, live && profile.switches.eqOn) }
+    val marks = if (para) cfg.bands.map { it.freq to curves.at(it.freq, it.channel) } else emptyList()
+    val paraNow by rememberUpdatedState(marks)
     val now by rememberUpdatedState(Triple(total, points, editable))
     val rangeNow by rememberUpdatedState(range)
     val spectrum = spectrumConsumer(ui.spectrumStyle != UiSettings.SPECTRUM_OFF)
@@ -220,21 +232,34 @@ private fun LiveGraph(modifier: Modifier, comparing: Boolean) {
             .semantics { contentDescription = "Frequency graph" + (data.virtLabel?.let { ", $it" } ?: "") + (data.reverb?.let { ", reverb on" } ?: "") }
             .onFocusChanged { if (!it.isFocused) editing = false }
             .onPreviewKeyEvent { e ->
-                val cmd = GamepadKeys.graph(editing, e.nativeKeyEvent.keyCode)
+                val code = e.nativeKeyEvent.keyCode
+                val cmd = if (para) GamepadKeys.parametric(editing, code) else GamepadKeys.graph(editing, code)
                 if (cmd == GraphKey.PASS || !editable) return@onPreviewKeyEvent false
                 val down = e.type == KeyEventType.KeyDown
-                val i = selection.intValue.coerceIn(0, EqMath.FREQS.size - 1)
+                val count = if (para) Peq.bands.size else EqMath.FREQS.size
+                val i = selection.intValue.coerceIn(0, maxOf(0, count - 1))
                 fun nudge(d: Float) {
-                    if (down) setGain(i, (Engine.profile.value.tone.gains[i] + d).coerceIn(-EqMath.MAX_DB, EqMath.MAX_DB)) else Engine.endGesture()
+                    if (!down) Engine.endGesture()
+                    else if (para) Peq.update(i) { it.copy(gainDb = it.gainDb + d) }
+                    else setGain(i, (Engine.profile.value.tone.gains[i] + d).coerceIn(-EqMath.MAX_DB, EqMath.MAX_DB))
                 }
+                fun shape(f: (PeqBand) -> PeqBand) { if (down) Peq.update(i, f) else Engine.endGesture() }
                 when (cmd) {
                     // entering and leaving act on release, so one press does one thing
-                    GraphKey.ENTER -> if (!down) { selection.intValue = i; editing = true }
+                    GraphKey.ENTER -> if (!down) {
+                        selection.intValue = if (para && count == 0) Peq.add(1000f, 0f) else i
+                        editing = true
+                    }
                     GraphKey.LEAVE -> if (!down) editing = false
                     GraphKey.PREV_POINT -> if (down) selection.intValue = (i - 1).coerceAtLeast(0)
-                    GraphKey.NEXT_POINT -> if (down) selection.intValue = (i + 1).coerceAtMost(EqMath.FREQS.size - 1)
+                    // parametric points are in no particular order, so stepping goes round
+                    GraphKey.NEXT_POINT -> if (down && count > 0) selection.intValue = if (para) (i + 1) % count else (i + 1).coerceAtMost(count - 1)
                     GraphKey.GAIN_UP -> nudge(GamepadKeys.GAIN_STEP)
                     GraphKey.GAIN_DOWN -> nudge(-GamepadKeys.GAIN_STEP)
+                    GraphKey.FREQ_UP -> shape { it.copy(freq = it.freq * SEMITONE) }
+                    GraphKey.FREQ_DOWN -> shape { it.copy(freq = it.freq / SEMITONE) }
+                    GraphKey.WIDER -> shape { it.copy(q = it.q / 1.2f) }
+                    GraphKey.NARROWER -> shape { it.copy(q = it.q * 1.2f) }
                     else -> {}
                 }
                 true
@@ -244,7 +269,11 @@ private fun LiveGraph(modifier: Modifier, comparing: Boolean) {
         val wDp = maxWidth; val hDp = maxHeight
         val paths = remember { GraphPaths() }
         Canvas(
-            Modifier.fillMaxSize().pointerInput(Unit) {
+            Modifier.fillMaxSize().pointerInput(para) {
+                if (para) {
+                    parametricGestures(selection, view, { Triple(paraNow, rangeNow, now.third) }) { heldRange = it }
+                    return@pointerInput
+                }
                 var lastTapAt = 0L; var lastTap = -1
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -303,17 +332,19 @@ private fun LiveGraph(modifier: Modifier, comparing: Boolean) {
             val over = ui.spectrumOver
             if (!over) drawSpectrum(spectrum, ui, paths, a.primary.copy(alpha = .3f))
 
-            val curve = paths.curve.apply {
+            fun trace(path: Path, at: (Float) -> Float) = path.apply {
                 reset()
                 var x = 0f
                 val step = 3.dp.toPx()
                 while (true) {
-                    val yy = y(GraphMath.responseAt(total, GraphMath.freqAt(x / w)))
+                    val yy = y(at(GraphMath.freqAt(x / w)))
                     if (x == 0f) moveTo(x, yy) else lineTo(x, yy)
                     if (x >= w) break
                     x = minOf(w, x + step)
                 }
             }
+            val curve = trace(paths.curve) { if (para) curves.left(it) else GraphMath.responseAt(total, it) }
+            val rightColour = androidx.compose.ui.graphics.lerp(a.primary, a.text, .6f)
             // reverb wet halo: a soft wide band around the curve, thicker with more wet and longer decay
             data.reverb?.takeIf { live && it.halo > .02f }?.let { rv ->
                 drawPath(curve, a.primary.copy(alpha = .13f), style = Stroke((4 + 22 * rv.halo).dp.toPx(), cap = StrokeCap.Round))
@@ -321,6 +352,23 @@ private fun LiveGraph(modifier: Modifier, comparing: Boolean) {
             val area = paths.area.apply { reset(); addPath(curve); lineTo(w, y(0f)); lineTo(0f, y(0f)); close() }
             drawPath(area, a.primary.copy(alpha = .13f))
             drawPath(curve, a.primary, style = Stroke(3.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            if (para && curves.stereo) drawPath(trace(paths.right) { curves.right(it) }, rightColour,
+                style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 6.dp.toPx()))))
+            if (para && live) {
+                val dim = if (editable) 1f else .4f
+                if (editing) marks.getOrNull(selection.intValue)?.let { m ->
+                    val x = GraphMath.xFraction(m.first) * w
+                    drawLine(a.primary, Offset(x, 0f), Offset(x, h), 2.dp.toPx())
+                }
+                marks.forEachIndexed { i, m ->
+                    val sel = i == selection.intValue
+                    val at = Offset(GraphMath.xFraction(m.first) * w, y(m.second))
+                    val colour = if (cfg.bands[i].channel == PeqChannel.RIGHT) rightColour else a.primary
+                    val rad = (if (sel) 10 else 7).dp.toPx()
+                    drawCircle(if (sel) a.text else a.bg, rad, at, alpha = dim)
+                    drawCircle(colour, rad, at, alpha = dim, style = Stroke(2.5.dp.toPx()))
+                }
+            }
             if (editing) points.getOrNull(selection.intValue)?.let { p ->
                 val x = GraphMath.xFraction(p.freq) * w
                 drawLine(a.primary, Offset(x, 0f), Offset(x, h), 2.dp.toPx())
@@ -334,6 +382,19 @@ private fun LiveGraph(modifier: Modifier, comparing: Boolean) {
                 drawCircle(a.primary, rad, at, alpha = dim, style = Stroke(2.5.dp.toPx()))
             }
             if (over) drawSpectrum(spectrum, ui, paths, a.text.copy(alpha = .42f))
+        }
+        if (editable && para) marks.forEachIndexed { i, m ->
+            val b = cfg.bands[i]
+            val x = wDp * GraphMath.xFraction(m.first)
+            val y = hDp * GraphMath.yFraction(m.second.coerceIn(-range, range), range)
+            Box(
+                Modifier.absoluteOffset(x - 22.dp, y - 22.dp).size(44.dp).semantics {
+                    contentDescription = "Point ${i + 1}, ${b.type.label} at ${Peq.freqText(b.freq)}, ${b.channel.label}"
+                    stateDescription = Fmt.db1(b.gainDb)
+                    progressBarRangeInfo = ProgressBarRangeInfo(b.gainDb, -PeqBand.GAIN_MAX..PeqBand.GAIN_MAX, 59)
+                    setProgress { v -> selection.intValue = i; Peq.update(i) { it.copy(gainDb = v) }; Engine.endGesture(); true }
+                },
+            )
         }
         // one adjustable accessibility node per point
         if (editable) points.forEach { p ->
@@ -355,6 +416,146 @@ private class GraphPaths {
     val curve = Path()
     val area = Path()
     val spectrum = Path()
+    val right = Path()
+}
+
+private val SEMITONE = Math.pow(2.0, 1.0 / 12).toFloat()
+
+/** The curve of each channel: everything else from the plan, plus the exact response of the parametric filters. */
+private class ParaCurves(private val base: FloatArray, private val l: List<DoubleArray>, private val r: List<DoubleArray>, val stereo: Boolean) {
+    private fun of(k: List<DoubleArray>, f: Float) = k.fold(GraphMath.responseAt(base, f)) { s, c -> s + Biquad.magDb(c, f) }
+    fun left(f: Float) = of(l, f)
+    fun right(f: Float) = of(r, f)
+    fun at(f: Float, c: PeqChannel) = when (c) { PeqChannel.LEFT -> left(f); PeqChannel.RIGHT -> right(f); PeqChannel.BOTH -> (left(f) + right(f)) / 2 }
+
+    companion object {
+        /** [total] already holds the sampled average of the parametric layer when [on]. */
+        fun of(total: FloatArray, c: ParametricConfig, on: Boolean): ParaCurves {
+            if (!c.on || !on) return ParaCurves(total, emptyList(), emptyList(), false)
+            val layer = Parametric.toGrid(c)
+            val l = Parametric.active(c, true); val r = Parametric.active(c, false)
+            return ParaCurves(FloatArray(total.size) { total[it] - layer[it] }, l.map { Parametric.coeffs(it) }, r.map { Parametric.coeffs(it) }, l != r)
+        }
+    }
+}
+
+/**
+ * Parametric points: drag sideways for frequency and up or down for gain, two fingers for width, long-press
+ * empty space to add one, double tap to zero its gain. [state] gives the point positions, the range and whether editing is allowed.
+ */
+private suspend fun PointerInputScope.parametricGestures(
+    selection: MutableIntState, view: android.view.View, state: () -> Triple<List<Pair<Float, Float>>, Float, Boolean>, hold: (Float?) -> Unit,
+) {
+    var lastTapAt = 0L; var lastTap = -1
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val (marks, r, canEdit) = state()
+        if (!canEdit) return@awaitEachGesture
+        val w = size.width.toFloat(); val h = size.height.toFloat()
+        val xs = FloatArray(marks.size) { GraphMath.xFraction(marks[it].first) * w }
+        val ys = FloatArray(marks.size) { GraphMath.yFraction(marks[it].second.coerceIn(-r, r), r) * h }
+        val slop = viewConfiguration.touchSlop / 2
+        var i = GraphMath.hit(xs, ys, down.position.x, down.position.y, 22.dp.toPx())
+        var pinch = false
+        if (i < 0) {
+            // only a long press or a second finger does anything here
+            val cancelled = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                while (true) {
+                    val e = awaitPointerEvent()
+                    if (e.changes.count { it.pressed } >= 2) { pinch = true; break }
+                    val ch = e.changes.firstOrNull { it.id == down.id }
+                    if (ch == null || !ch.pressed || (ch.position - down.position).getDistance() > slop) break
+                }
+                true
+            }
+            if (cancelled == null) {
+                i = Peq.add(GraphMath.freqAt(down.position.x / w), GraphMath.dbAt(down.position.y / h, r))
+                if (i < 0) return@awaitEachGesture
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                selection.intValue = i
+                Engine.endGesture()
+                do { val e = awaitPointerEvent(); e.changes.forEach { it.consume() } } while (e.changes.any { it.pressed })
+                return@awaitEachGesture
+            }
+            if (!pinch) return@awaitEachGesture
+            i = selection.intValue
+        } else {
+            down.consume()
+            selection.intValue = i
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        val start = Peq.bands.getOrNull(i) ?: return@awaitEachGesture
+        val startDb = GraphMath.dbAt(down.position.y / h, r)
+        var span = 0f
+        var dragged = false
+        hold(r)
+        try {
+            while (true) {
+                val e = awaitPointerEvent()
+                val fingers = e.changes.filter { it.pressed }
+                e.changes.forEach { it.consume() }
+                if (fingers.isEmpty()) break
+                if (fingers.size >= 2) {
+                    val d = (fingers[0].position - fingers[1].position).getDistance().coerceAtLeast(1f)
+                    if (span == 0f) span = d * (Peq.bands.getOrNull(i)?.q ?: 1f)
+                    // spreading the fingers widens the filter
+                    else Peq.update(i) { it.copy(q = span / d) }
+                    pinch = true; dragged = true
+                    continue
+                }
+                // after a pinch the remaining finger must not move the point
+                if (pinch) continue
+                val ch = fingers.firstOrNull { it.id == down.id } ?: continue
+                if (!dragged && (ch.position - down.position).getDistance() < slop) continue
+                dragged = true
+                val x = (xs.getOrElse(i) { down.position.x } + ch.position.x - down.position.x) / w
+                Peq.update(i) {
+                    it.copy(
+                        freq = GraphMath.freqAt(x.coerceIn(0f, 1f)),
+                        gainDb = if (start.type.usesGain) start.gainDb + GraphMath.dbAt(ch.position.y / h, r) - startDb else start.gainDb,
+                    )
+                }
+            }
+        } finally {
+            hold(null)
+            if (dragged) Engine.endGesture()
+        }
+        if (!dragged) {
+            if (lastTap == i && down.uptimeMillis - lastTapAt < viewConfiguration.doubleTapTimeoutMillis) {
+                Peq.update(i) { it.copy(gainDb = 0f) }; Engine.endGesture()
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                lastTap = -1
+            } else { lastTap = i; lastTapAt = down.uptimeMillis }
+        }
+    }
+}
+
+/** The curve alone, for the collapsed dock. */
+@Composable
+fun MiniCurve(modifier: Modifier) {
+    val a = LocalAccent.current
+    val profile by Engine.profile.collectAsState()
+    val route by Engine.route.collectAsState()
+    val auto by Engine.autoEq.collectAsState()
+    val ddc by Engine.ddc.collectAsState()
+    val caps by Engine.caps.collectAsState()
+    val enabled by Engine.enabled.collectAsState()
+    val total = remember(profile, route, auto, ddc, caps, enabled) {
+        if (enabled) CurveModel.build(EffectPlan.build(profile, DeviceCaps.current(), route.cls, route.kind, auto?.profile, ddc)).total else FloatArray(Grid.N)
+    }
+    Canvas(modifier) {
+        val w = size.width; val h = size.height
+        val range = GraphMath.range(total)
+        val path = Path()
+        var x = 0f
+        while (true) {
+            val y = GraphMath.yFraction(GraphMath.responseAt(total, GraphMath.freqAt(x / w)).coerceIn(-range, range), range) * h
+            if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
+            if (x >= w) break
+            x = minOf(w, x + 4.dp.toPx())
+        }
+        drawPath(path, a.primary, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
 }
 
 private fun DrawScope.drawSpectrum(s: SpectrumFeed, ui: UiSettings, paths: GraphPaths, colour: androidx.compose.ui.graphics.Color) {
@@ -398,17 +599,22 @@ private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boole
     val profile by Engine.profile.collectAsState()
     val selection = LocalGraphSelection.current
     val excess = meters?.excessDb ?: 0f
+    val para = profile.fx.parametric.on
+    // frequency and gain of the selected point
+    val picked: Pair<String, String>? = selection.intValue.let { i ->
+        if (!enabled || comparing || !editable) null
+        else if (para) profile.fx.parametric.bands.getOrNull(i)?.let { b -> Peq.freqText(b.freq) to (if (b.type.usesGain) Fmt.db1(b.gainDb) else b.type.label) }
+        else if (i in EqMath.FREQS.indices) EqMath.FREQS[i].let { f -> (if (f < 1000f) "${f.toInt()} Hz" else "${(f / 1000f).toInt()} kHz") to Fmt.db1(profile.tone.gains[i]) }
+        else null
+    }
+    val idleText = if (para && profile.fx.parametric.bands.isEmpty()) "Long-press to add" else "Drag a point"
 
     val text: @Composable (Modifier) -> Unit = { m ->
-        val i = selection.intValue
-        if (enabled && !comparing && editable && i in EqMath.FREQS.indices) {
-            val f = EqMath.FREQS[i]
-            Row(m, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (f < 1000f) "${f.toInt()} Hz" else "${(f / 1000f).toInt()} kHz", color = a.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(Fmt.db1(profile.tone.gains[i]), color = a.muted, fontSize = 14.sp, maxLines = 1)
-            }
+        if (picked != null) Row(m, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(picked.first, color = a.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(picked.second, color = a.muted, fontSize = 14.sp, maxLines = 1)
         } else Text(
-            when { !enabled -> "Tone is off"; comparing -> "Original"; !editable -> "EQ is off"; else -> "Drag a point" },
+            when { !enabled -> "Tone is off"; comparing -> "Original"; !editable -> "EQ is off"; else -> idleText },
             color = a.muted, fontSize = if (oneLine) 13.sp else 14.sp, lineHeight = if (oneLine) 16.sp else TextUnit.Unspecified, modifier = m,
         )
     }
@@ -434,11 +640,9 @@ private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boole
         val font = LocalDensity.current.fontScale
         val room = maxWidth
         if (oneLine) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val i = selection.intValue
-            if (enabled && !comparing && editable && i in EqMath.FREQS.indices) Column(Modifier.weight(1f)) {
-                val f = EqMath.FREQS[i]
-                Text(if (f < 1000f) "${f.toInt()} Hz" else "${(f / 1000f).toInt()} kHz", color = a.text, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(Fmt.db1(profile.tone.gains[i]), color = a.muted, fontSize = 13.sp, lineHeight = 16.sp, maxLines = 1)
+            if (picked != null) Column(Modifier.weight(1f)) {
+                Text(picked.first, color = a.text, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(picked.second, color = a.muted, fontSize = 13.sp, lineHeight = 16.sp, maxLines = 1)
             } else text(Modifier.weight(1f))
             // the settings shortcut gives way first where the row is narrow
             val shortcut = room >= 270.dp * font

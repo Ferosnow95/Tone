@@ -39,10 +39,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.spaceeq.core.Engine
+import app.spaceeq.core.FxId
 import app.spaceeq.core.Toggle
 import androidx.compose.ui.draw.alpha
 import app.spaceeq.core.EqMath
-import app.spaceeq.core.EqShape
 import kotlin.math.roundToInt
 
 @Composable
@@ -76,29 +76,20 @@ fun ToneScreen(chip: String?, scroll: ScrollState = rememberScrollState(), heade
             FailureLine(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
         } else Spacer(Modifier.height(topGap()))
         fun line(text: String) = if (sw.tone) text else "Held off by the Tone switch"
+        val blocked = captureBlocked()
         Panes(left = {
             Card { HeaderSwitch("Tone effects", sw.tone, { Engine.setToggle(Toggle.TONE, it) }, "Master switch for Tone and Dynamics") }
-            EffectCard("eq", "EQ curve", line(if (t.shape == EqShape.CUSTOM) "Custom curve" else "${t.shape.label} · depth ${t.depth}%"), sw.eq, { Engine.setToggle(Toggle.EQ, it) }, dimmed = !sw.eqOn) {
-                Segmented(EqShape.entries.map { it.label }, t.shape.ordinal, { i ->
-                    when (val s = EqShape.entries[i]) {
-                        EqShape.CUSTOM -> setTone { it.copy(shape = EqShape.CUSTOM) }
-                        EqShape.FLAT -> setTone { it.copy(shape = EqShape.FLAT, gains = EqMath.shapeGains(EqShape.FLAT, 100)) }
-                        else -> setTone { it.copy(shape = s, base = s, gains = EqMath.shapeGains(s, it.depth)) }
-                    }
-                })
-                LabeledSlider("Depth", t.depth / 100f, "${t.depth}%", { v ->
-                    val d = (v * 100).roundToInt()
-                    setTone { it.copy(depth = d, shape = it.base, gains = EqMath.shapeGains(it.base, d)) }
-                })
-            }
-            EffectCard("bass", "Bass", line("${Fmt.db1(EqMath.bassDb(t.bass))} below ${t.bassFreq} Hz"), sw.bass, { Engine.setToggle(Toggle.BASS, it) }, dimmed = !sw.bassOn) {
+            EqCard()
+            EffectCard("bass", "Bass", line(if (t.bass == 0) "Off" else "${Fmt.db1(EqMath.bassDb(t.bass))} below ${t.bassFreq} Hz"), sw.bass, { Engine.setToggle(Toggle.BASS, it) }, dimmed = !sw.bassOn, idle = t.bass == 0) {
                 LabeledSlider("Bass boost", t.bass / 100f, Fmt.db1(EqMath.bassDb(t.bass)), { v -> setTone { it.copy(bass = (v * 100).roundToInt()) } })
                 LabeledSlider("Bass shelf frequency", (t.bassFreq - Layers.BASS_FREQ_MIN).toFloat() / (Layers.BASS_FREQ_MAX - Layers.BASS_FREQ_MIN), "${t.bassFreq} Hz",
                     { v -> setTone { it.copy(bassFreq = (Layers.BASS_FREQ_MIN + v * (Layers.BASS_FREQ_MAX - Layers.BASS_FREQ_MIN) / 5f).roundToInt() * 5 ) } })
             }
-            EffectCard("loudness", "Loudness", line(Fmt.db1(EqMath.loudnessDb(t.loudness))), sw.loudness, { Engine.setToggle(Toggle.LOUDNESS, it) }, dimmed = !sw.loudnessOn) {
+            if (blocked == null) VirtualBassCard(true)
+            EffectCard("loudness", "Loudness", line(if (t.loudness == 0) "Off" else Fmt.db1(EqMath.loudnessDb(t.loudness))), sw.loudness, { Engine.setToggle(Toggle.LOUDNESS, it) }, dimmed = !sw.loudnessOn, idle = t.loudness == 0) {
                 LabeledSlider("Loudness", t.loudness / 100f, Fmt.db1(EqMath.loudnessDb(t.loudness)), { v -> setTone { it.copy(loudness = (v * 100).roundToInt()) } })
             }
+            if (blocked == null) VolumeLoudnessCard(true)
             val balance = when { t.balance == 0 -> "Centre"; t.balance < 0 -> "Left ${-t.balance}%"; else -> "Right ${t.balance}%" }
             EffectCard("balance", "Balance", line(balance), true, null, dimmed = !sw.tone) {
                 LabeledSlider("Balance", (t.balance + 100) / 200f, balance, { v -> val b = (v * 200 - 100).roundToInt(); setTone { it.copy(balance = if (kotlin.math.abs(b) < 4) 0 else b) } })
@@ -142,7 +133,14 @@ fun ToneScreen(chip: String?, scroll: ScrollState = rememberScrollState(), heade
                     if (d != null) PresetChip("Remove", false) { Engine.clearDdc() }
                 }
                 ddcMsg?.let { Text(it, color = a.muted, fontSize = 12.sp) }
-                Text("The response is mapped onto the 30 equaliser bands, so narrow notches and phase are approximated.", color = a.muted, fontSize = 12.sp)
+                Text(if (d?.text?.isNotEmpty() == true) "Apps on capture run the file's own filters. System effects use a 30 band curve."
+                    else "The response is mapped onto the 30 equaliser bands, so narrow notches and phase are approximated.", color = a.muted, fontSize = 12.sp)
+                FxNote(FxId.DDC)
+            }
+            if (blocked == null) HearingCard(true)
+            else {
+                NeedsCapture(blocked)
+                VirtualBassCard(false); VolumeLoudnessCard(false); HearingCard(false)
             }
         })
     }

@@ -1,7 +1,6 @@
 package app.spaceeq.ui
 
 import android.net.Uri
-import app.spaceeq.core.AppChoice
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,7 +24,8 @@ import app.spaceeq.capture.Convolvers
 import app.spaceeq.core.CROSSFEED_MODES
 import app.spaceeq.core.CaptureFx
 import app.spaceeq.core.Engine
-import app.spaceeq.core.EngineKind
+import app.spaceeq.core.FxId
+import app.spaceeq.core.IrMode
 import app.spaceeq.core.Switches
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,6 +48,7 @@ private val GROUP_ORDER = listOf("Rooms", "Surround", "Utility", "My files")
 /** Crossfeed, widening and the convolver: effects that exist only in the capture engine. */
 @Composable
 private fun CaptureCards(enabled: Boolean) {
+    DepthCard(enabled)
     val a = LocalAccent.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -70,14 +71,14 @@ private fun CaptureCards(enabled: Boolean) {
         dimmed = !sw.crossfeedOn, available = enabled) {
         SelectField("Mode", CROSSFEED_MODES.mapIndexed { i, n -> SelectItem("$i", n) }, "${fx.crossfeedMode}", { k -> setFx { it.copy(crossfeedMode = k.toInt()) } })
     }
-    EffectCard("widen", "Stereo widening", line("Width ${fx.widen}%"), sw.widen, { on -> setSwitch { it.copy(widen = on) } }, dimmed = !sw.widenOn, available = enabled) {
+    EffectCard("widen", "Stereo widening", line(if (fx.widen == 0) "Off" else "Width ${fx.widen}%"), sw.widen, { on -> setSwitch { it.copy(widen = on) } }, dimmed = !sw.widenOn, available = enabled, idle = fx.widen == 0) {
         LabeledSlider("Width", fx.widen / 100f, "${fx.widen}%", { v -> setFx { it.copy(widen = (v * 100).roundToInt()) } })
     }
     EffectCard("convolver", "Convolver", line(if (fx.convolverFile.isEmpty()) "Choose an impulse response" else Convolvers.label(fx.convolverFile)),
         sw.convolver, { on -> setSwitch { it.copy(convolver = on) } }, dimmed = !sw.convolverOn, available = enabled) {
         SelectField(
             "Impulse response",
-            files.map { SelectItem(it, Convolvers.label(it), convolverGroup(it), deletable = it.startsWith("user:")) }.sortedBy { GROUP_ORDER.indexOf(it.group) },
+            files.map { SelectItem(it, Convolvers.label(it), convolverGroup(it), Convolvers.blurb(it), deletable = it.startsWith("user:")) }.sortedBy { GROUP_ORDER.indexOf(it.group) },
             fx.convolverFile.ifEmpty { null }, { id -> setFx { it.copy(convolverFile = id) } }, placeholder = "Choose a file",
             actionLabel = "Import", onAction = { picker.launch(arrayOf("*/*")) },
             onDelete = { id ->
@@ -85,6 +86,10 @@ private fun CaptureCards(enabled: Boolean) {
                 if (fx.convolverFile == id) setFx { it.copy(convolverFile = "") }
             },
         )
+        Convolvers.blurb(fx.convolverFile)?.let { Note(it) }
+        Segmented(listOf("As is", "Trimmed", "Min. phase"), profile.fx.convolver.mode.ordinal, { i -> setEffects { it.copy(convolver = it.convolver.copy(mode = IrMode.entries[i])) } })
+        HeaderSwitchSmall("Normalise level", "Evens out how loud different responses are", profile.fx.convolver.normalise) { v -> setEffects { it.copy(convolver = it.convolver.copy(normalise = v)) } }
+        FxNote(FxId.CONVOLVER)
         Text("Import takes wav, flac and irs files.", color = a.muted, fontSize = 12.sp)
         if (importFailed) Text("That file could not be imported.", color = Accents.WARNING.primary, fontSize = 12.sp)
         capture.note?.let { Text("Convolver: $it", color = Accents.WARNING.primary, fontSize = 12.sp) }
@@ -94,21 +99,7 @@ private fun CaptureCards(enabled: Boolean) {
 /** The capture-only cards; while the current app is on system effects they are gathered under one heading that says why. */
 @Composable
 fun CaptureEffects() {
-    val a = LocalAccent.current
-    val players by Engine.players.collectAsState()
-    val app by Engine.currentApp.collectAsState()
-    val capture by CaptureController.state.collectAsState()
-    val blocked = players.firstOrNull { it.pkg == app }?.takeIf { it.engine != EngineKind.CAPTURE }
-    if (blocked != null) {
-        val failed = capture.fallbacks[blocked.pkg]
-        Column(Modifier.fillMaxWidth().padding(start = 8.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            H2("Needs capture")
-            Text(failed?.let { "${blocked.label} fell back: $it" } ?: "${blocked.label} uses system effects, which have none of these.", color = a.muted, fontSize = 13.sp)
-            ChipFlow {
-                if (failed != null) PresetChip("Retry", false) { CaptureController.retry(blocked.pkg) }
-                else PresetChip("Switch ${blocked.label} to Capture", false) { Engine.setAppChoice(blocked.pkg, AppChoice.CAPTURE) }
-            }
-        }
-    }
+    val blocked = captureBlocked()
+    if (blocked != null) NeedsCapture(blocked)
     CaptureCards(blocked == null)
 }

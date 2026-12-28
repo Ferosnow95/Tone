@@ -138,7 +138,7 @@ class ScreenShots {
         })
     }
 
-    @Test @Config(sdk = [37], qualifiers = FOLDED) fun foldedSettings() = shot("folded-settings", 0, then = { rule.onNodeWithContentDescription("Settings").performClick() }, check = { rule.onNodeWithText("Theme").assertExists() })
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun foldedSettings() = shot("folded-settings", 0, then = { rule.onNodeWithContentDescription("Settings").performClick() }, check = { rule.onNodeWithText("Saved outputs").assertExists() })
     @Test @Config(sdk = [37], qualifiers = "w844dp-h390dp-land-xhdpi") fun landscape() = shot("landscape-tone", 2)
 
     /** Nothing on the left pane is cut off, and the graph keeps its height. */
@@ -159,7 +159,7 @@ class ScreenShots {
     @Test @Config(sdk = [37], qualifiers = HANDHELD) fun handheldSpace() = shot("760x427-space", 1)
     @Test @Config(sdk = [37], qualifiers = HANDHELD) fun handheldHome() = shot("760x427-home", 0, ui = UiSettings(spectrumStyle = 2))
     @Test @Config(sdk = [37], qualifiers = HANDHELD) fun handheldPipeline() = shot("760x427-pipeline", 3)
-    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun handheldSettings() = shot("760x427-settings", 0, then = { rule.onNodeWithContentDescription("Settings").performClick() }, check = { rule.onNodeWithText("Theme").assertExists() })
+    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun handheldSettings() = shot("760x427-settings", 0, then = { rule.onNodeWithContentDescription("Settings").performClick() }, check = { rule.onNodeWithText("Appearance").assertExists() })
     @Test @Config(sdk = [37], qualifiers = HANDHELD) fun handheldYoutube() = shot("760x427-youtube-tone", 2, youtube = true, check = ::checkCompact)
     @Test @Config(sdk = [37], qualifiers = HANDHELD, fontScale = 1.3f) fun handheldLargeFont() = shot("760x427-font13-tone", 2)
     @Test @Config(sdk = [37], qualifiers = HANDHELD_TIGHT, fontScale = 1.3f) fun handheldTightLargeFont() = shot("700x400-font13-tone", 2)
@@ -326,7 +326,7 @@ class ScreenShots {
         rule.waitForIdle()
         for (group in listOf("Rooms", "Surround", "Import")) assertTrue(group, exists(group))
         screen(name)
-        rule.onNodeWithText("CorredHRTF_Surround1").performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("Surround, medium").performSemanticsAction(SemanticsActions.OnClick)
         rule.waitForIdle()
         assertEquals("builtin:CorredHRTF_Surround1.wav", Engine.profile.value.capture.convolverFile)
     }
@@ -336,11 +336,15 @@ class ScreenShots {
 
     @Test @Config(sdk = [37], qualifiers = FOLDED) fun appearance() = shot("folded-settings-appearance", 0, then = {
         rule.onNodeWithContentDescription("Settings").performClick()
-    }, check = { assertTrue(exists("Appearance")); assertTrue(exists("Peak hold")) })
+        settle()
+        rule.onNodeWithText("Appearance").performClick()
+    }, check = { assertTrue(exists("Theme")); assertTrue(exists("Peak hold")) })
 
     @Test @Config(sdk = [37], qualifiers = FOLDED) fun savedOutputs() = shot("folded-settings-saved", 0, then = {
         save()
         rule.onNodeWithContentDescription("Settings").performClick()
+        settle()
+        rule.onNodeWithText("Saved outputs").performClick()
         settle()
         rule.mainClock.autoAdvance = true
         rule.onAllNodes(androidx.compose.ui.test.hasText("Forget"))[2].performScrollTo()
@@ -393,6 +397,10 @@ class ScreenShots {
 
     /** A card that is off starts closed; switching it on opens it, and closing it is remembered. */
     @Test @Config(sdk = [37], qualifiers = FOLDED) fun cardsRememberTheirState() = shot("folded-cards", 4, then = {
+        // an effect at zero starts closed
+        assertTrue(!exists("Night mode"))
+        Engine.updateProfile { it.copy(tone = it.tone.copy(dynamics = 30)) }
+        settle()
         assertTrue(exists("Night mode"))
         rule.onNodeWithText("Compressor").performClick()
         settle()
@@ -406,4 +414,137 @@ class ScreenShots {
         settle()
         assertTrue(!exists("Night mode"))
     })
+
+    // ---- 0.3.2: effects
+
+    private fun points() = app.spaceeq.core.ParametricConfig(true, listOf(
+        app.spaceeq.core.PeqBand(app.spaceeq.core.PeqType.LOW_SHELF, 90f, 5f, .7f),
+        app.spaceeq.core.PeqBand(freq = 400f, gainDb = -3f, q = 1.2f),
+        app.spaceeq.core.PeqBand(freq = 1800f, gainDb = 6f, q = 2f, channel = app.spaceeq.core.PeqChannel.LEFT),
+        app.spaceeq.core.PeqBand(freq = 3200f, gainDb = -5f, q = 2f, channel = app.spaceeq.core.PeqChannel.RIGHT),
+        app.spaceeq.core.PeqBand(app.spaceeq.core.PeqType.HIGH_SHELF, 9000f, 3f, .7f),
+    ))
+
+    private fun everything() {
+        Engine.updateProfile { p ->
+            p.copy(
+                tone = p.tone.copy(dynamics = 40, dynBass = 30, warmth = 20),
+                switches = p.switches.copy(crossfeed = true, widen = true, convolver = true),
+                capture = p.capture.copy(convolverFile = "builtin:CorredHRTF_Surround2.wav", widen = 40),
+                fx = app.spaceeq.core.EffectsConfig(
+                    compander = app.spaceeq.core.CompanderConfig(true, gains = listOf(-.6f, -.3f, 0f, 0f, .2f, .4f, .3f)),
+                    tube = app.spaceeq.core.TubeConfig(true, 3f),
+                    virtualBass = app.spaceeq.core.VirtualBassConfig(true, 40, 80),
+                    loudness = app.spaceeq.core.DynLoudnessConfig(true),
+                    hearing = app.spaceeq.core.HearingConfig(true, 60),
+                    earSafety = app.spaceeq.core.EarSafetyConfig(true, app.spaceeq.core.SafetyMode.AUTO_GUARD),
+                    liveProg = app.spaceeq.core.LiveProgConfig().pick("builtin:stereowide.eel").depth(true),
+                    reverb = app.spaceeq.core.ReverbEngineConfig(19, true),
+                ),
+            )
+        }
+        app.spaceeq.core.FxRepo.init(rule.activity)
+        app.spaceeq.core.FxRepo.saveHearing(Engine.route.value.key, app.spaceeq.core.HearingResult(listOf(1f, 0f, 2f, 5f, 6f), listOf(0f, 1f, 1f, 3f, 8f), "WH-1000XM6"))
+        app.spaceeq.core.FxRepo.dose.value = app.spaceeq.core.DoseSnapshot(12f, 64f, 95, 76f, 0f)
+        app.spaceeq.core.FxStatus.set(app.spaceeq.core.FxId.TUBE, app.spaceeq.core.FxState.Failed("the engine refused it"))
+    }
+
+    private fun parametric(name: String, youtube: Boolean = false) = shot(name, 2, youtube = youtube, then = {
+        Engine.updateProfile { it.copy(fx = it.fx.copy(parametric = points())) }
+        settle()
+        rule.onNodeWithContentDescription("Point 3", substring = true).performTouchInput { click() }
+    }, check = { assertTrue(exists("3/5")); app.spaceeq.core.FxStatus.clear() })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun parametricFolded() = parametric("parametric-folded")
+    @Test @Config(sdk = [37], qualifiers = UNFOLDED) fun parametricUnfolded() = parametric("parametric-unfolded")
+    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun parametricHandheld() = parametric("parametric-760x427")
+    @Test @Config(sdk = [37], qualifiers = FOLDED, fontScale = 1.3f) fun parametricLargeFont() = parametric("parametric-folded-font13")
+    /** A tall window shows the whole editor and every card at once. */
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h1900dp-xhdpi") fun parametricEditor() = parametric("parametric-editor")
+
+    /** Long-press on empty graph adds a point; dragging it changes frequency and gain. */
+    @Test @Config(sdk = [37], qualifiers = UNFOLDED) fun parametricGestures() = shot("parametric-gestures", 2, then = {
+        Engine.updateProfile { it.copy(fx = it.fx.copy(parametric = app.spaceeq.core.ParametricConfig(true))) }
+        settle()
+        val graph = rule.onNode(hasContentDescription("Frequency graph", substring = true))
+        rule.mainClock.autoAdvance = true
+        graph.performTouchInput { down(Offset(width * .5f, height * .3f)); advanceEventTime(1000); up() }
+        rule.waitForIdle()
+        val added = Engine.profile.value.fx.parametric.bands.single()
+        assertTrue("$added", added.gainDb > 0f && added.freq in 400f..1000f)
+        rule.onNodeWithContentDescription("Point 1", substring = true).performTouchInput { swipe(center, center + Offset(200f, 120f), 400) }
+        rule.waitForIdle()
+        rule.mainClock.autoAdvance = false
+        val moved = Engine.profile.value.fx.parametric.bands.single()
+        assertTrue("$added -> $moved", moved.freq > added.freq && moved.gainDb < added.gainDb)
+    })
+
+    private fun cards(name: String, tab: Int, youtube: Boolean = false) = shot(name, tab, youtube = youtube, then = { everything() }, check = { app.spaceeq.core.FxStatus.clear() })
+
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h2600dp-xhdpi") fun allTone() = cards("cards-tone", 2)
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h2600dp-xhdpi") fun allSpace() = cards("cards-space", 1)
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h2900dp-xhdpi") fun allDynamics() = cards("cards-dynamics", 4)
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h3400dp-xhdpi", fontScale = 1.3f) fun allDynamicsLargeFont() = cards("cards-dynamics-font13", 4)
+    @Test @Config(sdk = [37], qualifiers = UNFOLDED) fun cardsUnfolded() = cards("cards-unfolded-dynamics", 4)
+    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun cardsHandheld() = cards("cards-760x427-space", 1)
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h1900dp-xhdpi") fun youtubeTone() = cards("needs-capture-tone", 2, youtube = true)
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h1900dp-xhdpi") fun youtubeSpace() = cards("needs-capture-space", 1, youtube = true)
+    @Test @Config(sdk = [37], qualifiers = "w900dp-h1400dp-xhdpi") fun youtubeDynamics() = cards("needs-capture-dynamics", 4, youtube = true)
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun youtubeDynamicsFolded() = cards("needs-capture-dynamics-folded", 4, youtube = true)
+
+    private fun scripts(name: String) {
+        fake(false, UiSettings())
+        rule.setContent { CompositionLocalProvider(LocalStillFrame provides StillFrame(FloatArray(56) { .4f })) { SpaceEqRoot({}, 4, 0) } }
+        rule.waitForIdle()
+        app.spaceeq.core.FxRepo.init(rule.activity)
+        rule.onNodeWithText("Scripts").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("LiveProg script: Choose a script").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
+        assertTrue(exists("Import"))
+        screen(name)
+    }
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun scriptsFolded() = scripts("scripts-sheet-folded")
+    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun scriptsHandheld() = scripts("scripts-sheet-760x427")
+
+    private fun hearing(name: String, to: Int) = shot(name, 2, then = {
+        app.spaceeq.core.FxRepo.init(rule.activity)
+        app.spaceeq.core.FxRepo.saveHearing(Engine.route.value.key, null)
+        reveal("Hearing match")
+        rule.onNodeWithText("Hearing match").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        reveal("Start the test")
+        rule.onNodeWithText("Start the test").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        if (to > 0) { rule.onNodeWithText("Start").performClick(); settle() }
+        if (to > 1) {
+            // some tones are missed for a while, so that the result has a shape
+            var n = 0
+            while (exists("I hear it") && n < 60) {
+                rule.mainClock.advanceTimeBy(2300L * (n % 4))
+                if (exists("I hear it")) rule.onNodeWithText("I hear it").performClick()
+                settle(); n++
+            }
+        }
+    })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun hearingIntro() = hearing("hearing-1-intro", 0)
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun hearingTest() = hearing("hearing-2-test", 1)
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun hearingResult() = hearing("hearing-3-result", 2)
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun dockCollapsed() = shot("dock-collapsed", 2, then = {
+        rule.onNodeWithContentDescription("Collapse the graph").performClick()
+    }, check = { assertEquals(false, Engine.ui.value.dockOpen); rule.onNodeWithContentDescription("Show the graph").assertExists() })
+
+    private fun settingsPage(name: String, page: String) = shot(name, 0, then = {
+        save()
+        rule.onNodeWithContentDescription("Settings").performClick()
+        settle()
+        rule.onNodeWithText(page).performClick()
+    })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun settingsApps() = settingsPage("settings-apps", "Apps")
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun settingsAbout() = settingsPage("settings-about", "About and diagnostics")
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun pipelineCapture() = shot("pipeline-capture", 3, then = { everything() }, check = { app.spaceeq.core.FxStatus.clear() })
 }

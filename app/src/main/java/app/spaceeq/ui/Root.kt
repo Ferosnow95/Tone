@@ -3,6 +3,9 @@ package app.spaceeq.ui
 import androidx.compose.runtime.rememberUpdatedState
 import app.spaceeq.core.Nav
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.safeDrawing
@@ -119,6 +122,7 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
     var tab by rememberSaveable { mutableIntStateOf(if (startTab == Nav.PIPELINE) Nav.HOME else startTab) }
     var pipeline by rememberSaveable { mutableStateOf(startTab == Nav.PIPELINE) }
     var setup by remember { mutableStateOf(!Engine.prefs.setupDone) }
+    var hearing by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(fixSignal) { if (fixSignal > 0) { settings = false; pipeline = true; Engine.reattach() } }
     val scheme = darkColorScheme(
         primary = a.primary, onPrimary = a.onPrimary, primaryContainer = a.container, onPrimaryContainer = a.text,
@@ -134,18 +138,19 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
     }
 
     MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), typography = remember { toneTypography() }) {
-        CompositionLocalProvider(LocalAccent provides a, LocalOpenSettings provides { settings = true }, LocalOpenPipeline provides { pipeline = true }, LocalTextStyle provides LocalTextStyle.current.merge(TextStyle(fontFamily = GoogleSansFlex))) {
+        CompositionLocalProvider(LocalAccent provides a, LocalOpenSettings provides { settings = true }, LocalOpenPipeline provides { pipeline = true }, LocalOpenHearing provides { hearing = true }, LocalTextStyle provides LocalTextStyle.current.merge(TextStyle(fontFamily = GoogleSansFlex))) {
             if (setup) {
                 SetupScreen(requestNotifications) { Engine.prefs.setupDone = true; setup = false }
             } else {
                 Box(Modifier.fillMaxSize().background(a.bg)) {
-                    Screens(tab, { tab = it }, chip, settings || pipeline)
+                    Screens(tab, { tab = it }, chip, settings || pipeline || hearing)
                     androidx.compose.animation.AnimatedVisibility(pipeline, enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 8 }, exit = androidx.compose.animation.fadeOut()) {
                         PipelineOverlay { pipeline = false }
                     }
                     androidx.compose.animation.AnimatedVisibility(settings, enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 8 }, exit = androidx.compose.animation.fadeOut()) {
                         SettingsScreen { settings = false }
                     }
+                    if (hearing) HearingFlow({ hearing = false })
                     FocusRing()
                 }
             }
@@ -202,7 +207,12 @@ private fun Screens(tab: Int, onTab: (Int) -> Unit, chip: String, covered: Boole
                 PadTabs.step = { d -> step(d) }
                 onDispose { PadTabs.step = null }
             }
-            val docked = layout == LayoutKind.FOLDED && (shown == Nav.TONE || shown == Nav.SPACE)
+            val docked = layout == LayoutKind.FOLDED && (shown == Nav.TONE || shown == Nav.SPACE || shown == Nav.DYNAMICS)
+            val dockOpen = Engine.ui.collectAsState().value.dockOpen
+            // Dynamics has no use for the big graph, so it starts slim there and opens only for the visit
+            var peek by remember(shown) { mutableStateOf(false) }
+            val open = if (shown == Nav.DYNAMICS) peek else dockOpen
+            val setOpen: (Boolean) -> Unit = { want -> if (shown == Nav.DYNAMICS) peek = want else Engine.setUi { it.copy(dockOpen = want) } }
             val extra = if (docked) (navHeight - NAV_HEIGHT).coerceAtLeast(0.dp) else 0.dp
             val onHeight: (Int) -> Unit = { navHeight = with(density) { it.toDp() } }
 
@@ -227,8 +237,8 @@ private fun Screens(tab: Int, onTab: (Int) -> Unit, chip: String, covered: Boole
                     val bar: @Composable (Modifier) -> Unit = { m ->
                         Box(m) {
                             // shorter graph when the window is short, so the controls above keep some room
-                            val graph = if (docked) (height * .18f).coerceIn(88.dp, 150.dp) else null
-                            FloatingNav(tabs(twoPane), shown, onTab, home, layer, graph, onHeight, navFocus.align(Alignment.BottomCenter))
+                            val dock = if (docked) Dock(if (open) (height * .18f).coerceIn(88.dp, 150.dp) else null, setOpen) else null
+                            FloatingNav(tabs(twoPane), shown, onTab, home, layer, dock, onHeight, navFocus.align(Alignment.BottomCenter))
                         }
                     }
                     if (wide) Row(Modifier.fillMaxSize()) {
@@ -317,7 +327,7 @@ private fun NavItem(item: Triple<Int, String, String>, sel: Boolean, onTab: (Int
 
 /** Semi-transparent pill that blurs whatever scrolls behind it (RenderEffect blur on API 31+, a plain scrim before that). */
 @Composable
-private fun FloatingNav(items: List<Triple<Int, String, String>>, tab: Int, onTab: (Int) -> Unit, home: FocusRequester, backdrop: GraphicsLayer, graph: Dp?, onHeight: (Int) -> Unit, modifier: Modifier) {
+private fun FloatingNav(items: List<Triple<Int, String, String>>, tab: Int, onTab: (Int) -> Unit, home: FocusRequester, backdrop: GraphicsLayer, dock: Dock?, onHeight: (Int) -> Unit, modifier: Modifier) {
     val a = LocalAccent.current
     val shape = RoundedCornerShape(34.dp)
     var pos by remember { mutableStateOf(Offset.Zero) }
@@ -340,10 +350,38 @@ private fun FloatingNav(items: List<Triple<Int, String, String>>, tab: Int, onTa
                 },
         )
         Column(Modifier.animateContentSize(spring(dampingRatio = .82f, stiffness = Spring.StiffnessMediumLow))) {
-            if (graph != null) GraphPanel(graph, Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp))
+            if (dock != null) {
+                DockHandle(dock.graph != null, dock.setOpen)
+                if (dock.graph != null) GraphPanel(dock.graph, Modifier.padding(start = 14.dp, end = 14.dp))
+            }
             Row(Modifier.fillMaxWidth().heightIn(min = NAV_HEIGHT).padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
                 items.forEach { item -> NavItem(item, item.first == tab, onTab, home, true, Modifier.heightIn(min = 52.dp).widthIn(min = 72.dp), 11.sp, 8.dp) }
             }
         }
+    }
+}
+
+/** The graph docked in the pill: [graph] is its height, or null while it is collapsed. */
+private class Dock(val graph: Dp?, val setOpen: (Boolean) -> Unit)
+
+/** Tap, or drag down and up, to fold the docked graph into a strip with a small curve and back. */
+@Composable
+private fun DockHandle(open: Boolean, setOpen: (Boolean) -> Unit) {
+    val a = LocalAccent.current
+    val set by rememberUpdatedState(setOpen)
+    var pulled by remember { mutableStateOf(0f) }
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = if (open) 24.dp else 44.dp)
+            .draggable(
+                rememberDraggableState { pulled += it }, Orientation.Vertical,
+                onDragStarted = { pulled = 0f },
+                onDragStopped = { if (pulled > 12f) set(false) else if (pulled < -12f) set(true) },
+            )
+            .clickable(role = Role.Button, onClickLabel = if (open) "Collapse the graph" else "Show the graph") { set(!open) }
+            .semantics { contentDescription = if (open) "Collapse the graph" else "Show the graph" },
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+    ) {
+        Box(Modifier.padding(top = 8.dp, bottom = 4.dp).width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(a.muted.copy(alpha = .6f)))
+        if (!open) MiniCurve(Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(26.dp))
     }
 }

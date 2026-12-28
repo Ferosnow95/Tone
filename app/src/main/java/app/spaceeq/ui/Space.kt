@@ -28,6 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.spaceeq.core.Engine
+import app.spaceeq.core.ENGINE_REVERBS
+import app.spaceeq.core.FxId
 import app.spaceeq.core.PreDelayMode
 import app.spaceeq.core.Toggle
 import app.spaceeq.core.ReverbControls
@@ -71,6 +73,9 @@ fun SpaceScreen(chip: String?, scroll: ScrollState = rememberScrollState(), head
     val current by Engine.currentApp.collectAsState()
     // a captured app gets the native engine's reverb when Android has none
     val reverbHere = !noReverb || players.firstOrNull { it.pkg == current }?.engine == app.spaceeq.core.EngineKind.CAPTURE
+    val l = profile.fx.reverb
+    val captured = captureBlocked() == null
+    val studio = l.useEngine && captured
     fun setControls(f: (ReverbControls) -> ReverbControls) = Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(controls = f(p.space.controls)))) }
 
     Column(Modifier.verticalScroll(scroll).padding(bottom = navClearance())) {
@@ -91,28 +96,36 @@ fun SpaceScreen(chip: String?, scroll: ScrollState = rememberScrollState(), head
                 LabeledSlider("Amount", s.amount / 100f, "${s.amount}%", { v -> Engine.updateProfile { p -> p.copy(space = p.space.copy(amount = (v * 100).roundToInt())) } })
                 ChipFlow { SPACE_PRESETS.forEach { p -> PresetChip(p.label, s.presetId == p.id) { Engine.updateProfile { it.copy(space = it.space.withPreset(p)) } } } }
             }
-            EffectCard("reverb", "Reverb", if (!reverbHere) "Not available on this device" else line("${s.room.label} · ${Fmt.sec(ReverbMath.effectiveDecayMs(s.controls, caps))} · wet ${Fmt.db(ReverbMath.wetDb(s.controls.wet))}"),
-                sw.reverb, { Engine.setToggle(Toggle.REVERB, it) }, dimmed = !sw.reverbOn, available = reverbHere) {
-                SelectField("Room", RoomPreset.entries.map { SelectItem(it.name, it.label) }, s.room.name, { k ->
-                    val r = RoomPreset.valueOf(k)
-                    Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(room = r, controls = r.controls))) }
-                })
-                LabeledSlider("Size", s.controls.size, ReverbMath.sizeLabel(s.controls.size), { v -> setControls { it.copy(size = v) } })
-                LabeledSlider("Decay", s.controls.decay, Fmt.sec(ReverbMath.effectiveDecayMs(s.controls, caps)), { v -> setControls { it.copy(decay = v) } })
-                LabeledSlider("Wet", s.controls.wet, Fmt.db(ReverbMath.wetDb(s.controls.wet)), { v -> setControls { it.copy(wet = v) } })
-                Text(if (more) "Less" else "More: pre-delay, damping, density", color = a.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable(role = Role.Button) { more = !more }.padding(vertical = 4.dp))
-                AnimatedVisibility(more) {
-                    Column {
-                        if (caps.preDelayMode == PreDelayMode.NONE) Text("Pre-delay: not supported on this device", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
-                        else LabeledSlider("Pre-delay", s.controls.preDelay, "${(s.controls.preDelay * ReverbMath.preDelayMaxMs(caps)).roundToInt()} ms", { v -> setControls { it.copy(preDelay = v) } })
-                        LabeledSlider("Damping", s.controls.damping, Fmt.pct(s.controls.damping), { v -> setControls { it.copy(damping = v) } })
-                        LabeledSlider("Density", s.controls.density, Fmt.pct(s.controls.density), { v -> setControls { it.copy(density = v) } })
+            EffectCard("reverb", "Reverb", if (!reverbHere) "Not available on this device" else if (s.amount == 0) "Off" else line(if (studio) "Studio · ${ENGINE_REVERBS.firstOrNull { it.first == l.preset }?.second}" else "${s.room.label} · ${Fmt.sec(ReverbMath.effectiveDecayMs(s.controls, caps))} · wet ${Fmt.db(ReverbMath.wetDb(s.controls.wet))}"),
+                sw.reverb, { Engine.setToggle(Toggle.REVERB, it) }, dimmed = !sw.reverbOn, available = reverbHere, idle = s.amount == 0) {
+                Segmented(listOf("Adjustable", "Studio presets"), if (l.useEngine) 1 else 0, { i -> setEffects { it.copy(reverb = it.reverb.copy(useEngine = i == 1)) } })
+                if (studio) {
+                    SelectField("Preset", ENGINE_REVERBS.map { SelectItem("${it.first}", it.second) }, "${l.preset}", { k -> setEffects { it.copy(reverb = it.reverb.copy(preset = k.toInt())) } })
+                    Note("Fixed rooms from the capture engine. Size, decay and wet belong to the adjustable reverb.")
+                } else {
+                    if (l.useEngine) Note("Studio presets need capture, so this app gets the adjustable reverb.")
+                    SelectField("Room", RoomPreset.entries.map { SelectItem(it.name, it.label) }, s.room.name, { k ->
+                        val r = RoomPreset.valueOf(k)
+                        Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(room = r, controls = r.controls))) }
+                    })
+                    LabeledSlider("Size", s.controls.size, ReverbMath.sizeLabel(s.controls.size), { v -> setControls { it.copy(size = v) } })
+                    LabeledSlider("Decay", s.controls.decay, Fmt.sec(ReverbMath.effectiveDecayMs(s.controls, caps)), { v -> setControls { it.copy(decay = v) } })
+                    LabeledSlider("Wet", s.controls.wet, Fmt.db(ReverbMath.wetDb(s.controls.wet)), { v -> setControls { it.copy(wet = v) } })
+                    Text(if (more) "Less" else "More: pre-delay, damping, density", color = a.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(role = Role.Button) { more = !more }.padding(vertical = 4.dp))
+                    AnimatedVisibility(more) {
+                        Column {
+                            if (caps.preDelayMode == PreDelayMode.NONE) Text("Pre-delay: not supported on this device", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
+                            else LabeledSlider("Pre-delay", s.controls.preDelay, "${(s.controls.preDelay * ReverbMath.preDelayMaxMs(caps)).roundToInt()} ms", { v -> setControls { it.copy(preDelay = v) } })
+                            LabeledSlider("Damping", s.controls.damping, Fmt.pct(s.controls.damping), { v -> setControls { it.copy(damping = v) } })
+                            LabeledSlider("Density", s.controls.density, Fmt.pct(s.controls.density), { v -> setControls { it.copy(density = v) } })
+                        }
                     }
                 }
+                FxNote(FxId.ENGINE_REVERB)
             }
         }, right = {
-            EffectCard("virtualizer", "Virtualizer", line("${s.virtMode.label} · strength ${Fmt.pct(s.virtStrength)}"), sw.virtualizer, { Engine.setToggle(Toggle.VIRTUALIZER, it) }, dimmed = !sw.virtOn) {
+            EffectCard("virtualizer", "Virtualizer", line(if (s.virtStrength * s.amount == 0f) "Off" else "${s.virtMode.label} · strength ${Fmt.pct(s.virtStrength)}"), sw.virtualizer, { Engine.setToggle(Toggle.VIRTUALIZER, it) }, dimmed = !sw.virtOn, idle = s.virtStrength * s.amount == 0f) {
                 Segmented(VirtMode.entries.map { it.label }, s.virtMode.ordinal, { i -> Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(virtMode = VirtMode.entries[i]))) } })
                 LabeledSlider("Strength", s.virtStrength, Fmt.pct(s.virtStrength), { v -> Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(virtStrength = v))) } })
                 Text(
