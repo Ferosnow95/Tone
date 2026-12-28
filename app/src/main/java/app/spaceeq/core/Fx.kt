@@ -75,7 +75,20 @@ data class EarSafetyConfig(
 }
 
 /** [values] maps a script id to the parameter values chosen for it. */
-data class LiveProgConfig(val on: Boolean = false, val script: String = "", val values: Map<String, Map<String, Float>> = emptyMap())
+data class LiveProgConfig(
+    val on: Boolean = false, val script: String = "", val values: Map<String, Map<String, Float>> = emptyMap(),
+    /** The script chosen on the Scripts card, kept while Depth surround has the one script slot. */
+    val picked: String = "",
+) {
+    val depthOn get() = on && script == DEPTH
+    val scriptsOn get() = on && script != DEPTH && script.isNotEmpty()
+    fun depth(want: Boolean) = if (want) copy(on = true, script = DEPTH) else if (script == DEPTH) copy(on = false) else this
+    fun scripts(want: Boolean) = if (want) copy(on = picked.isNotEmpty(), script = picked) else if (script != DEPTH) copy(on = false) else this
+    /** Choosing a script on the Scripts card runs it. */
+    fun pick(id: String) = copy(on = true, script = id, picked = id)
+
+    companion object { const val DEPTH = "builtin:depthsurround.eel" }
+}
 
 /** The engine's preset reverb instead of the system reverb, for captured apps. Uses the Reverb switch. */
 data class ReverbEngineConfig(val preset: Int = 0, val useEngine: Boolean = false)
@@ -121,7 +134,7 @@ object FxJson {
         .put("loud", JSONObject().put("on", c.loudness.on).put("ref", c.loudness.referenceDb).put("strength", c.loudness.strength))
         .put("hearing", JSONObject().put("on", c.hearing.on).put("strength", c.hearing.strength))
         .put("safety", c.earSafety.let { JSONObject().put("on", it.on).put("mode", it.mode.name).put("spike", it.spikeGuard).put("ceil", it.ceilingDba).put("spl", it.maxSplDb).put("skipSpeaker", it.skipSpeaker) })
-        .put("liveprog", JSONObject().put("on", c.liveProg.on).put("script", c.liveProg.script).put("values", JSONObject().also { o ->
+        .put("liveprog", JSONObject().put("on", c.liveProg.on).put("script", c.liveProg.script).put("picked", c.liveProg.picked).put("values", JSONObject().also { o ->
             for ((id, m) in c.liveProg.values) o.put(id, JSONObject().also { v -> m.forEach { (k, x) -> v.put(k, x.toDouble()) } })
         }))
         .put("reverb", JSONObject().put("engine", c.reverb.useEngine).put("preset", c.reverb.preset))
@@ -157,7 +170,8 @@ object FxJson {
             l.optJSONObject("values")?.let { v ->
                 for (id in v.keys()) { val m = v.optJSONObject(id) ?: continue; values[id] = m.keys().asSequence().associateWith { m.optDouble(it, 0.0).toFloat().fin(0f) } }
             }
-            LiveProgConfig(l.optBoolean("on", false), l.optString("script", ""), values)
+            val script = l.optString("script", "")
+            LiveProgConfig(l.optBoolean("on", false), script, values, l.optString("picked", "").ifEmpty { script.takeIf { it != LiveProgConfig.DEPTH }.orEmpty() })
         }
         val rv = sub("reverb").let { r -> ReverbEngineConfig(r.optInt("preset", 0).let { p -> if (ENGINE_REVERBS.any { it.first == p }) p else 0 }, r.optBoolean("engine", false)) }
         val ir = sub("ir").let { ConvolverOptions(ProfileJson.enumOr(it.optString("mode"), IrMode.ORIGINAL), it.optBoolean("norm", false)) }

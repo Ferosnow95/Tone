@@ -5,7 +5,7 @@ import android.view.KeyEvent
 enum class PadAction { ACTIVATE, BACK, PREV_TAB, NEXT_TAB, HOLD_ORIGINAL }
 
 /** What a key does on the focused graph. */
-enum class GraphKey { ENTER, LEAVE, PREV_POINT, NEXT_POINT, GAIN_UP, GAIN_DOWN, SWALLOW, PASS }
+enum class GraphKey { ENTER, LEAVE, PREV_POINT, NEXT_POINT, GAIN_UP, GAIN_DOWN, FREQ_UP, FREQ_DOWN, WIDER, NARROWER, SWALLOW, PASS }
 
 /** Key mapping for gamepads and D-pads. Directions are left to the focus system. */
 object GamepadKeys {
@@ -31,6 +31,20 @@ object GamepadKeys {
         keyCode == KeyEvent.KEYCODE_DPAD_UP -> GraphKey.GAIN_UP
         keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> GraphKey.GAIN_DOWN
         activates(keyCode) -> GraphKey.SWALLOW
+        else -> GraphKey.PASS
+    }
+
+    /** Parametric editing: the directions move the point, L2 and R2 change its width, Y (or A) steps to the next one. */
+    fun parametric(editing: Boolean, keyCode: Int): GraphKey = when {
+        !editing -> graph(false, keyCode)
+        leaves(keyCode) -> GraphKey.LEAVE
+        keyCode == KeyEvent.KEYCODE_DPAD_LEFT -> GraphKey.FREQ_DOWN
+        keyCode == KeyEvent.KEYCODE_DPAD_RIGHT -> GraphKey.FREQ_UP
+        keyCode == KeyEvent.KEYCODE_DPAD_UP -> GraphKey.GAIN_UP
+        keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> GraphKey.GAIN_DOWN
+        keyCode == KeyEvent.KEYCODE_BUTTON_L2 -> GraphKey.NARROWER
+        keyCode == KeyEvent.KEYCODE_BUTTON_R2 -> GraphKey.WIDER
+        keyCode == KeyEvent.KEYCODE_BUTTON_Y || activates(keyCode) -> GraphKey.NEXT_POINT
         else -> GraphKey.PASS
     }
 

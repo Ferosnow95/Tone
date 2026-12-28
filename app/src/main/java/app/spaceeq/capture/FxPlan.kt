@@ -67,7 +67,7 @@ data class FxPlan(
                 val k = Biquad.coeffs(it.type, it.fc, it.gainDb, it.q).toList()
                 left += k; right += k
             }
-            val para = sw.tone && c.parametric.on
+            val para = sw.eqOn && c.parametric.on
             if (para) {
                 Parametric.active(c.parametric, true).forEach { left += Parametric.coeffs(it).toList() }
                 Parametric.active(c.parametric, false).forEach { right += Parametric.coeffs(it).toList() }

@@ -265,7 +265,8 @@ object EqLayers {
 
     fun compute(p: Profile, auto: AutoEqProfile?, caps: DeviceCaps = DeviceCaps.current(), ddcOverride: DdcData? = null): EqBreakdown {
         val sw = p.switches; val t = p.tone
-        val user = if (sw.eqOn) Layers.userCurve(t.gains) else Grid.zeros()
+        // parametric mode takes the place of the ten sliders
+            val user = if (sw.eqOn && !p.fx.parametric.on) Layers.userCurve(t.gains) else Grid.zeros()
         val bass = if (sw.bassOn) Layers.bassShelf(EqMath.bassDb(t.bass), t.bassFreq) else Grid.zeros()
         val a = auto?.takeIf { sw.autoEqOn }
         val autoC = a?.let { Biquad.toGrid(it.filters) } ?: Grid.zeros()
@@ -273,7 +274,7 @@ object EqLayers {
         val tilt = if (sw.tone) Layers.tilt(t.bassTilt, t.trebleTilt) else Grid.zeros()
         val ddc = (ddcOverride ?: t.ddc)?.takeIf { sw.ddcOn && it.gains.size == Grid.N }
         val ddcC = ddc?.gains?.toFloatArray() ?: Grid.zeros()
-        val para = if (sw.tone && p.fx.parametric.on) Parametric.toGrid(p.fx.parametric) else Grid.zeros()
+        val para = if (sw.eqOn && p.fx.parametric.on) Parametric.toGrid(p.fx.parametric) else Grid.zeros()
         return finish(user, bass, autoC, target, tilt, ddcC, a?.preampDb ?: 0f, ddc?.preampDb ?: 0f, t.limiter || (sw.compOn && t.night), caps, para)
     }
 
@@ -450,7 +451,7 @@ object Balance {
 data class EffectStyle(val id: String, val label: String, val blurb: String, val apply: (Profile) -> Profile)
 
 val EFFECT_STYLES = listOf(
-    EffectStyle("depth", "Depth surround", "Wide, deep virtual stage") { p ->
+    EffectStyle("depth", "Wide stage", "Wide, deep virtual stage") { p ->
         p.copy(
             space = SpaceConfig(RoomPreset.STUDIO, RoomPreset.STUDIO.controls.copy(size = .55f, decay = .35f, wet = .28f, damping = .55f), VirtMode.AUTO, 1.0f, 72, null),
             tone = p.tone.copy(trebleTilt = 0.5f, bassTilt = 0f),

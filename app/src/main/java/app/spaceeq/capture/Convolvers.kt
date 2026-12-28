@@ -16,7 +16,18 @@ object Convolvers {
         (ctx.assets.list(ASSET_DIR)?.sorted().orEmpty().map { "builtin:$it" }) +
             (userDir(ctx).list()?.sorted().orEmpty().map { "user:$it" })
 
-    fun label(id: String) = id.substringAfter(':').substringBeforeLast('.')
+    /** Readable names and a line on each for the bundled files. */
+    private val BUILTIN = mapOf(
+        "Church.flac" to ("Church" to "A large, long room"),
+        "CorredHRTF_Crossfeed.wav" to ("Headphone crossfeed" to "Some of each side in the other ear, like speakers"),
+        "CorredHRTF_Surround1.wav" to ("Surround, medium" to "Virtual speakers around you, gentle"),
+        "CorredHRTF_Surround2.wav" to ("Surround, wide" to "Virtual speakers spread further apart"),
+        "SwapChannels.wav" to ("Swap left and right" to "Exchanges the two sides"),
+    )
+
+    private fun builtin(id: String) = if (id.startsWith("builtin:")) BUILTIN[id.removePrefix("builtin:")] else null
+    fun label(id: String) = builtin(id)?.first ?: id.substringAfter(':').substringBeforeLast('.')
+    fun blurb(id: String): String? = builtin(id)?.second ?: if (id.startsWith("user:")) "Imported file" else null
 
     /** A readable file for [id], or null when it no longer exists. */
     fun file(ctx: Context, id: String): File? {

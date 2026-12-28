@@ -344,7 +344,7 @@ data class EffectPlan(
             val post = Biquad.toGrid(Layers.warmth(warm)).let { g -> FloatArray(Grid.N) { g[it].coerceIn(lo, hi) } }
 
             val autoOn = autoEq != null && cls == DeviceClass.HEADPHONES && sw.autoEqOn
-            val paraOn = sw.tone && p.fx.parametric.on && b.parametric.any { it != 0f }
+            val paraOn = sw.eqOn && p.fx.parametric.on && b.parametric.any { it != 0f }
             val layersOn = autoOn || paraOn || ((ddc ?: t.ddc) != null && sw.ddcOn) || (sw.tone && (t.target != TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f))
             val eqStage = sw.eqOn || (sw.bassOn && t.bass > 0) || layersOn
             val bal = if (sw.tone) Balance.gains(t.balance) else floatArrayOf(0f, 0f)
