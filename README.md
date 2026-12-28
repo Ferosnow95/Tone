@@ -3,6 +3,36 @@
 Reverb, virtualization, AutoEQ headphone correction and a multiband dynamics chain for all media playback on a non-rooted Android phone.
 Kotlin, Jetpack Compose, Material 3 Expressive. minSdk 29, targetSdk 37.
 
+## 0.3.2
+
+The rest of libjamesdsp for captured apps, a parametric equaliser, and reorganised menus. Profiles from 0.3.1.1 load unchanged and sound the same: every new effect starts off.
+
+### Getting around
+- **Tabs.** Home (narrow screens only), Tone, Space and Dynamics. The chip with the app's name opens Pipeline, whose tiles run in processing order.
+- **Cards.** One per effect, with its switch and a line saying what it is set to. An effect set to nothing starts closed and says "Off".
+- **Needs capture.** While the current app uses system effects, the capture-only cards are gathered under this heading with a button to switch the app over.
+- **Docked graph (cover screen).** Tap or drag the handle to fold it into a strip with a small curve, and back; the choice is remembered. Dynamics shows the strip.
+- **Settings.** Appearance, Apps, Saved outputs, About and diagnostics, each on its own page.
+- **Gamepad.** D-pad or stick to move, A to select, B back, L1/R1 tabs, hold X for the original. On the graph, A starts editing: left/right and up/down move between points and change gain. In parametric mode left/right is frequency, up/down gain, L2/R2 width, Y (or A) the next point.
+
+### Effects
+| Screen | Effect | Apps on system effects |
+|---|---|---|
+| Tone | EQ curve: Simple (ten points) or Parametric (up to 32 peak, shelf, pass and notch filters; both, left or right). Parametric replaces the ten points | yes, as a 30 band curve, left and right averaged |
+| Tone | Bass, Loudness, Balance, AutoEQ, target and tilt | yes |
+| Tone | DDC (`.vdc`; captured apps run the file's own filters when it has 44.1 and 48 kHz sets) | yes, as a 30 band curve |
+| Tone | Virtual bass, Volume-aware loudness, Hearing match | no |
+| Space | Reverb (adjustable) and Virtualizer | yes |
+| Space | Reverb studio presets, Depth surround, Crossfeed, Stereo widening, Convolver (as is, trimmed, minimum phase; level normalising) | no |
+| Dynamics | Compressor and night mode, Dynamic bass, Analog warmth, Limiter and preamp | yes (preamp trim: capture) |
+| Dynamics | Multiband compander (seven bands), Vacuum tube, Ear safety, Scripts (LiveProg) | no |
+
+- **Parametric EQ on the graph.** Drag a point sideways for frequency and up or down for gain, pinch for width, long-press empty space to add, double tap to zero. The editor for the selected point is in the EQ curve card. "Start from my simple curve" turns the ten points into filters.
+- **One script at a time.** Depth surround is the bundled `depthsurround.eel`, so it and the Scripts card switch each other off.
+- **Hearing match.** A guided test per headphone, ear by ear; boosts of 0 to 8 dB with a matching cut so nothing gets louder. It is not a medical test, not an audiogram and not a hearing aid.
+- **Ear safety.** A weekly dose estimate after WHO / ITU-T H.870 (80 dBA for 40 hours is 100 %), with reminders, a spike guard and an automatic guard. It is computed from the digital signal and an assumed headphone loudness: an estimate, not a measurement.
+- **A/B.** "Hold: original" bypasses all of it. Styles leave the new effects as they are. The style formerly called "Depth surround" is now "Wide stage".
+
 ## 0.3.1.1
 
 A visualizer that sets the Space amount in place of the unfolded hero, a layout with a side rail for low landscape windows (handhelds such as the AYN Odin 3), gamepad control (D-pad or stick to move, A to select, B to go back, L1/R1 for tabs, hold X for the original), and capture support where Shizuku runs as root.
@@ -34,7 +64,7 @@ Screen renders for review are written to `app/build/shots` by `./gradlew :app:te
 ## Build
 ```
 ./gradlew :app:testDebugUnitTest
-./gradlew :app:dist          # signed, minified release at dist/Tone-0.3.0.1.apk (arm64-v8a; needs the NDK and CMake named in app/build.gradle.kts)
+./gradlew :app:dist          # signed, minified release at dist/Tone-0.3.2.apk (arm64-v8a; needs the NDK and CMake named in app/build.gradle.kts)
 ```
 The signing key is `app/keystore/spaceeq.jks` (passwords in `app/build.gradle.kts`).
 
@@ -96,8 +126,13 @@ apps and keeps system effects for everything else; earlier on/off switches carry
 
 `tools/run_dsp_tests.sh` builds the native engine for the host (gcc) and checks it.
 
-## Licence
+## Credits and licences
 
-The capture engine uses libjamesdsp by James Fung and code from RootlessJamesDSP (Tim Schneeberger) and TarnDSP.
-Because of that the app as a whole is distributed under the GNU GPL version 3: `licenses/GPL-3.0.txt`, with
-attribution in `licenses/NOTICE-JamesDSP.md`.
+- **libjamesdsp** by James Fung (GPL-3.0): the native engine.
+- **RootlessJamesDSP** by Tim Schneeberger (GPL-3.0): wrapper code and the LiveProg parameter format.
+- **TarnDSP** (GPL-3.0): the ear safety model, DDC files and other capture code.
+- **LiveProg scripts** in `app/src/main/assets/Liveprog` keep the author and licence notes in their headers. One script whose author reserves commercial rights is not included.
+- **AutoEq** by Jaakko Pasanen: headphone correction data, downloaded on request.
+- **Google Sans Flex**: SIL OFL 1.1, `licenses/GoogleSansFlex-OFL.txt`.
+
+The app as a whole is distributed under the GNU GPL version 3: `licenses/GPL-3.0.txt`, with attribution in `licenses/NOTICE-JamesDSP.md`.
