@@ -2,6 +2,8 @@
 
 **System-wide sound shaping for Android: equaliser, headphone correction, reverb, surround and dynamics for the music, video and games you already play.** No root needed.
 
+**[Download the latest release](https://github.com/Ferosnow95/Tone/releases/latest)**
+
 ![Tone unfolded with the live graph beside the effects, and the Home screen on a phone](docs/images/hero.png)
 
 ## Highlights
@@ -60,10 +62,11 @@ D-pad or stick to move, A to select, B to go back, L1/R1 for tabs, hold X for th
 
 Needs Android 10 or later, a 64-bit ARM device and [Shizuku](https://shizuku.rikka.app/).
 
-1. Start Shizuku, then allow Tone in the setup screen.
-2. Tap **Grant** to give Tone the access it needs for finding audio sessions and drawing the spectrum.
-3. Allow notifications.
-4. Optional: turn on **Device broadcast status** in Spotify.
+1. Install the APK from the [latest release](https://github.com/Ferosnow95/Tone/releases/latest).
+2. Start Shizuku, then allow Tone in the setup screen.
+3. Tap **Grant** to give Tone the access it needs for finding audio sessions and drawing the spectrum.
+4. Allow notifications.
+5. Optional: turn on **Device broadcast status** in Spotify.
 
 Something not working? **Settings > About and diagnostics** has the event log and a self-check.
 
