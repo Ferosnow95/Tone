@@ -75,7 +75,8 @@ object Biquad {
         val dr = 1 + k[3] * c1 + k[4] * c2; val di = -(k[3] * s1 + k[4] * s2)
         val num = nr * nr + ni * ni; val den = dr * dr + di * di
         if (den <= 1e-30 || num <= 1e-30) return if (num <= 1e-30) -120f else 120f
-        return (10 * log10(num / den)).toFloat().coerceIn(-120f, 120f)
+        // wide limits: a .vdc may carry its whole level as one tiny gain section
+        return (10 * log10(num / den)).toFloat().coerceIn(-300f, 300f)
     }
 
     fun magDb(fl: ParamFilter, f: Float): Float = magDb(coeffs(fl.type, fl.fc, fl.gainDb, fl.q), f)
@@ -256,6 +257,7 @@ object Layers {
 class EqBreakdown(
     val user: FloatArray, val bass: FloatArray, val autoEq: FloatArray, val target: FloatArray, val tilt: FloatArray, val ddc: FloatArray,
     val sum: FloatArray, val clamped: FloatArray, val autoPreampDb: Float, val ddcPreampDb: Float, val preampDb: Float,
+    val parametric: FloatArray = Grid.zeros(),
 )
 
 object EqLayers {
@@ -271,26 +273,30 @@ object EqLayers {
         val tilt = if (sw.tone) Layers.tilt(t.bassTilt, t.trebleTilt) else Grid.zeros()
         val ddc = (ddcOverride ?: t.ddc)?.takeIf { sw.ddcOn && it.gains.size == Grid.N }
         val ddcC = ddc?.gains?.toFloatArray() ?: Grid.zeros()
-        return finish(user, bass, autoC, target, tilt, ddcC, a?.preampDb ?: 0f, ddc?.preampDb ?: 0f, t.limiter || (sw.compOn && t.night), caps)
+        val para = if (sw.tone && p.fx.parametric.on) Parametric.toGrid(p.fx.parametric) else Grid.zeros()
+        return finish(user, bass, autoC, target, tilt, ddcC, a?.preampDb ?: 0f, ddc?.preampDb ?: 0f, t.limiter || (sw.compOn && t.night), caps, para)
     }
 
     fun finish(user: FloatArray, bass: FloatArray, auto: FloatArray, target: FloatArray, tilt: FloatArray, ddc: FloatArray,
-               autoPre: Float, ddcPre: Float, limiter: Boolean, caps: DeviceCaps = DeviceCaps.current()): EqBreakdown {
+               autoPre: Float, ddcPre: Float, limiter: Boolean, caps: DeviceCaps = DeviceCaps.current(),
+               parametric: FloatArray = Grid.zeros()): EqBreakdown {
         val sum = FloatArray(Grid.N)
-        for (l in listOf(user, bass, auto, target, tilt, ddc)) Layers.add(sum, l)
+        for (l in listOf(user, bass, auto, target, tilt, ddc, parametric)) Layers.add(sum, l)
         val lo = max(MIN_DB, caps.dpMinDb); val hi = min(MAX_DB, caps.dpMaxDb)
         val clamped = FloatArray(Grid.N) { sum[it].coerceIn(lo, hi) }
         // the AutoEq / DDC preamps already make room for their own boosts; only what is left over needs a cut when no limiter runs
         val net = max(0f, clamped.max() + autoPre + ddcPre)
         val pre = autoPre + ddcPre + (if (limiter) 0f else -0.5f * net)
-        return EqBreakdown(user, bass, auto, target, tilt, ddc, sum, clamped, autoPre, ddcPre, pre)
+        return EqBreakdown(user, bass, auto, target, tilt, ddc, sum, clamped, autoPre, ddcPre, pre, parametric)
     }
 }
 
 // ---------------------------------------------------------------- DDC import
 
 /** An imported ViPER DDC reduced to the DP band grid. */
-data class DdcData(val name: String, val sampleRate: Int, val sections: Int, val gains: List<Float>) {
+data class DdcData(val name: String, val sampleRate: Int, val sections: Int, val gains: List<Float>,
+                   /** The .vdc text for the capture engine's own DDC; empty when only the sampled curve can be used. */
+                   val text: String = "") {
     /** Cut equal to the highest boost so the correction never clips. */
     val preampDb: Float get() = -max(0f, gains.maxOrNull() ?: 0f)
 }
@@ -306,6 +312,7 @@ data class DdcData(val name: String, val sampleRate: Int, val sections: Int, val
  * sign reading is only used when it alone gives stable sections.
  */
 object DdcParser {
+    private const val MAX_NATIVE_TEXT = 100_000
     private val SR = Regex("""^\s*SR_(\d+)\s*:\s*(.+)$""", RegexOption.IGNORE_CASE)
 
     fun parse(name: String, text: String): DdcData? {
@@ -329,8 +336,11 @@ object DdcParser {
         val negate = negOk
         val ks = secs.map { if (negate) doubleArrayOf(it[0], it[1], it[2], -it[3], -it[4]) else it }
         val gains = Grid.bandAverage { f -> var s = 0f; for (k in ks) s += Biquad.magDb(k, f, sr.toDouble()); s }
-        if (gains.any { it.isNaN() || abs(it) > 60f }) return null
-        return DdcData(name, sr, n, gains.map { (it * 10).toInt() / 10f })
+        // deep stop bands (a steep low-pass) are fine; a huge boost means the file is not what it seems
+        if (gains.any { it.isNaN() || it > 60f }) return null
+        // the native parser needs both rates and reads the feedback form only
+        val native = negate && 44100 in sets && 48000 in sets && text.length <= MAX_NATIVE_TEXT
+        return DdcData(name, sr, n, gains.map { (it.coerceAtLeast(-60f) * 10).toInt() / 10f }, if (native) text else "")
     }
 }
 

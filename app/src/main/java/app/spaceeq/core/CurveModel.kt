@@ -23,7 +23,7 @@ object CurveModel {
         fun add(n: String, a: FloatArray?) { if (a != null && a.any { it != 0f }) layers += n to a }
         if (plan.eqStageOn && b != null) {
             add("EQ", b.user); add("Bass", b.bass); add("AutoEQ", b.autoEq)
-            add("Target", FloatArray(Grid.N) { b.target[it] + b.tilt[it] }); add("DDC", b.ddc)
+            add("Target", FloatArray(Grid.N) { b.target[it] + b.tilt[it] }); add("DDC", b.ddc); add("Parametric", b.parametric)
         }
         if (plan.postStageOn) add("Warmth", plan.postGains)
         val rv = plan.reverb?.let { ReverbOverlay(hfDamp(it.roomHfMb), halo(it)) }
