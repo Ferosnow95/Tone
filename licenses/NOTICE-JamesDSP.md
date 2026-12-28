@@ -14,3 +14,14 @@ processing entry point; the Kotlin interface is reduced to the functions used.
 
 Because Tone links this code, the combined application is distributed under the GNU GPL version 3
 (`licenses/GPL-3.0.txt`).
+
+## Bundled scripts and DDC files
+
+`assets/Liveprog` and `assets/DDC` come from RootlessJamesDSP / TarnDSP (GPL-3.0). Each script keeps the
+author and licence notice it carries. Scripts whose notice reserves commercial rights are not included.
+
+The parameter parser for LiveProg scripts, the listening dose estimate and the volume handling follow the
+same projects.
+
+The native sources differ from upstream: a script that returns invalid samples is switched off, and the
+vacuum tube drive is applied after the effect is enabled, in decibels.
