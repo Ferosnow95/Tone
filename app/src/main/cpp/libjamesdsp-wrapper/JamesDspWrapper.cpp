@@ -995,21 +995,22 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setVacuumTube(J
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNIEnv *env, jobject obj, jlong self,
-                                                                            jboolean enable, jstring id, jstring liveprogContent)
+                                                                            jint slot, jboolean enable, jstring id,
+                                                                            jstring liveprogContent)
 {
     DECLARE_DSP_B
+    if (slot < 0 || slot >= LIVEPROG_SLOTS)
+        return false;
 
     // Attach log listener
     setStdOutHandler(receiveLiveprogStdOut, wrapper);
 
-    LiveProgDisable(dsp);
+    LiveProgDisable(dsp, slot);
 
     if (!enable)
     {
-        // Free the 64 MiB EEL2 VM when Liveprog is disabled
-        jdsp_lock(dsp);
-        LiveProgDestructor(dsp);
-        jdsp_unlock(dsp);
+        // Free the EEL2 VM when the slot is switched off
+        LiveProgRelease(dsp, slot);
         return true;
     }
 
@@ -1025,10 +1026,10 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNI
 
     env->CallVoidMethod(wrapper->callbackInterface, wrapper->callbackOnLiveprogExec, id);
 
-    int ret = LiveProgStringParser(dsp, (char*)nativeString); // Ignore constness, libjamesdsp does not modify it
+    int ret = LiveProgStringParser(dsp, slot, (char*)nativeString); // Ignore constness, libjamesdsp does not modify it
     env->ReleaseStringUTFChars(liveprogContent, nativeString);
 
-    const char* errorString = dsp->eel.vm ? NSEEL_code_getcodeerror(dsp->eel.vm) : nullptr;
+    const char* errorString = dsp->eel[slot].vm ? NSEEL_code_getcodeerror(dsp->eel[slot].vm) : nullptr;
     if(errorString != nullptr)
     {
         LOGW("JamesDspWrapper::setLiveprog: NSEEL_code_getcodeerror: Syntax error in script file, cannot load. Reason: %s", errorString);
@@ -1043,10 +1044,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNI
     if (errorStringJni)
         env->DeleteLocalRef(errorStringJni);
 
-    if(enable)
-        LiveProgEnable(dsp);
-    else
-        LiveProgDisable(dsp);
+    LiveProgEnable(dsp, slot);
     return true;
 }
 
@@ -1059,7 +1057,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_enumerateEelVar
     // Return empty array if DECLARE failed
     DECLARE_DSP(array.getJavaReference())
 
-    auto *ctx = (compileContext*)dsp->eel.vm;
+    auto *ctx = (compileContext*)dsp->eel[0].vm;
     if (ctx == nullptr)
         return array.getJavaReference();
 
@@ -1100,7 +1098,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_manipulateEelVa
                                                                                       jstring name, jfloat value)
 {
     DECLARE_DSP_B
-    auto* ctx = (compileContext*)dsp->eel.vm;
+    auto* ctx = (compileContext*)dsp->eel[0].vm;
     if (ctx == nullptr || name == nullptr)
         return false;
 
@@ -1139,7 +1137,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_freezeLiveprogE
                                                                                         jboolean freeze)
 {
     DECLARE_DSP_V
-    dsp->eel.active = !freeze;
+    for (auto &slot : dsp->eel)
+        slot.active = !freeze;
     LOGD("JamesDspWrapper::freezeLiveprogExecution: Liveprog execution has been %s", (freeze ? "frozen" : "resumed"));
 }
 
@@ -1193,12 +1192,14 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *, void *)
     return JNI_VERSION_1_6;
 }
 
-// Whether the script was switched off for giving invalid samples since the last call.
+// Whether the slot's script was switched off for giving invalid samples since the last call.
 extern "C" JNIEXPORT jboolean JNICALL
-Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_takeLiveprogInvalid(JNIEnv *env, jobject obj, jlong self)
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_takeLiveprogInvalid(JNIEnv *env, jobject obj, jlong self, jint slot)
 {
     DECLARE_DSP_B
-    const bool invalid = dsp->liveprogInvalid != 0;
-    dsp->liveprogInvalid = 0;
+    if (slot < 0 || slot >= LIVEPROG_SLOTS)
+        return false;
+    const bool invalid = dsp->eel[slot].invalid != 0;
+    dsp->eel[slot].invalid = 0;
     return invalid;
 }

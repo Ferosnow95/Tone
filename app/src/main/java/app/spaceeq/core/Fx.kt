@@ -74,20 +74,54 @@ data class EarSafetyConfig(
     companion object { const val CEIL_MIN = 65; const val CEIL_MAX = 100; const val SPL_MIN = 75; const val SPL_MAX = 130 }
 }
 
-/** [values] maps a script id to the parameter values chosen for it. */
-data class LiveProgConfig(
-    val on: Boolean = false, val script: String = "", val values: Map<String, Map<String, Float>> = emptyMap(),
-    /** The script chosen on the Scripts card, kept while Depth surround has the one script slot. */
-    val picked: String = "",
-) {
-    val depthOn get() = on && script == DEPTH
-    val scriptsOn get() = on && script != DEPTH && script.isNotEmpty()
-    fun depth(want: Boolean) = if (want) copy(on = true, script = DEPTH) else if (script == DEPTH) copy(on = false) else this
-    fun scripts(want: Boolean) = if (want) copy(on = picked.isNotEmpty(), script = picked) else if (script != DEPTH) copy(on = false) else this
-    /** Choosing a script on the Scripts card runs it. */
-    fun pick(id: String) = copy(on = true, script = id, picked = id)
+/** One entry of the user's script stack. */
+data class ScriptRef(val id: String, val on: Boolean = true)
 
-    companion object { const val DEPTH = "builtin:depthsurround.eel" }
+/**
+ * Depth surround, and up to [MAX_STACK] scripts that run after it in list order.
+ * [values] maps a script id to the parameter values chosen for it.
+ */
+data class LiveProgConfig(
+    val depthOn: Boolean = false,
+    val stack: List<ScriptRef> = emptyList(),
+    /** The Scripts card's own switch; the entries keep theirs while it is off. */
+    val master: Boolean = true,
+    val values: Map<String, Map<String, Float>> = emptyMap(),
+) {
+    val scriptsOn get() = master && stack.any { it.on }
+    val full get() = stack.size >= MAX_STACK
+    /** The ids of the user's scripts that run, in order. */
+    val active get() = if (master) stack.filter { it.on }.map { it.id } else emptyList()
+
+    /** What runs, by engine slot: 0 is Depth surround, the entry at position i has slot i + 1 whether or not the others are on. */
+    fun slots(): Map<Int, String> = buildMap {
+        if (depthOn) put(0, DEPTH)
+        if (master) stack.forEachIndexed { i, r -> if (r.on) put(i + 1, r.id) }
+    }
+
+    fun depth(want: Boolean) = copy(depthOn = want)
+    /** Switching the card on with every entry off switches them all on. */
+    fun scripts(want: Boolean) = when {
+        !want -> copy(master = false)
+        stack.none { it.on } -> copy(master = true, stack = stack.map { it.copy(on = true) })
+        else -> copy(master = true)
+    }
+    /** A script added from the picker runs. The same one is not added twice, and the stack holds three. */
+    fun add(id: String) = if (id.isEmpty() || id == DEPTH || full || stack.any { it.id == id }) this else copy(stack = stack + ScriptRef(id), master = true)
+    fun remove(id: String) = copy(stack = stack.filter { it.id != id })
+    fun enable(id: String, on: Boolean) = copy(stack = stack.map { if (it.id == id) it.copy(on = on) else it }, master = master || on)
+    /** Moves an entry [by] places, earlier when negative. */
+    fun move(id: String, by: Int): LiveProgConfig {
+        val from = stack.indexOfFirst { it.id == id }
+        val to = (from + by).coerceIn(0, stack.lastIndex.coerceAtLeast(0))
+        if (from < 0 || from == to) return this
+        return copy(stack = stack.toMutableList().also { it.add(to, it.removeAt(from)) })
+    }
+
+    companion object {
+        const val DEPTH = "builtin:depthsurround.eel"
+        const val MAX_STACK = 3
+    }
 }
 
 /** The engine's preset reverb instead of the system reverb, for captured apps. Uses the Reverb switch. */
@@ -134,11 +168,32 @@ object FxJson {
         .put("loud", JSONObject().put("on", c.loudness.on).put("ref", c.loudness.referenceDb).put("strength", c.loudness.strength))
         .put("hearing", JSONObject().put("on", c.hearing.on).put("strength", c.hearing.strength))
         .put("safety", c.earSafety.let { JSONObject().put("on", it.on).put("mode", it.mode.name).put("spike", it.spikeGuard).put("ceil", it.ceilingDba).put("spl", it.maxSplDb).put("skipSpeaker", it.skipSpeaker) })
-        .put("liveprog", JSONObject().put("on", c.liveProg.on).put("script", c.liveProg.script).put("picked", c.liveProg.picked).put("values", JSONObject().also { o ->
+        .put("liveprog", JSONObject().put("depth", c.liveProg.depthOn).put("master", c.liveProg.master)
+            .put("stack", JSONArray(c.liveProg.stack.map { JSONObject().put("id", it.id).put("on", it.on) })).put("values", JSONObject().also { o ->
             for ((id, m) in c.liveProg.values) o.put(id, JSONObject().also { v -> m.forEach { (k, x) -> v.put(k, x.toDouble()) } })
         }))
         .put("reverb", JSONObject().put("engine", c.reverb.useEngine).put("preset", c.reverb.preset))
         .put("ir", JSONObject().put("mode", c.convolver.mode.name).put("norm", c.convolver.normalise))
+
+    private fun liveProg(l: JSONObject, values: Map<String, Map<String, Float>>): LiveProgConfig {
+        val a = l.optJSONArray("stack")
+        if (a != null) {
+            var c = LiveProgConfig(l.optBoolean("depth", false), values = values)
+            for (i in 0 until a.length()) {
+                val e = a.optJSONObject(i) ?: continue
+                val id = e.optString("id", "")
+                c = c.add(id).enable(id, e.optBoolean("on", false))
+            }
+            return c.copy(master = l.optBoolean("master", true))
+        }
+        // 0.3.2: one slot, holding either Depth surround or the chosen script
+        val on = l.optBoolean("on", false)
+        val script = l.optString("script", "")
+        val depth = on && script == LiveProgConfig.DEPTH
+        val picked = l.optString("picked", "").ifEmpty { script }.takeIf { it != LiveProgConfig.DEPTH }.orEmpty()
+        val stack = if (picked.isEmpty()) emptyList() else listOf(ScriptRef(picked, on && script == picked))
+        return LiveProgConfig(depth, stack, values = values)
+    }
 
     fun fromJson(o: JSONObject?): EffectsConfig {
         if (o == null) return EffectsConfig()
@@ -170,8 +225,7 @@ object FxJson {
             l.optJSONObject("values")?.let { v ->
                 for (id in v.keys()) { val m = v.optJSONObject(id) ?: continue; values[id] = m.keys().asSequence().associateWith { m.optDouble(it, 0.0).toFloat().fin(0f) } }
             }
-            val script = l.optString("script", "")
-            LiveProgConfig(l.optBoolean("on", false), script, values, l.optString("picked", "").ifEmpty { script.takeIf { it != LiveProgConfig.DEPTH }.orEmpty() })
+            liveProg(l, values)
         }
         val rv = sub("reverb").let { r -> ReverbEngineConfig(r.optInt("preset", 0).let { p -> if (ENGINE_REVERBS.any { it.first == p }) p else 0 }, r.optBoolean("engine", false)) }
         val ir = sub("ir").let { ConvolverOptions(ProfileJson.enumOr(it.optString("mode"), IrMode.ORIGINAL), it.optBoolean("norm", false)) }

@@ -3,6 +3,7 @@ package app.spaceeq.capture
 import app.spaceeq.core.FxId
 import app.spaceeq.core.FxState
 import app.spaceeq.core.FxStatus
+import app.spaceeq.core.LiveProgConfig
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import kotlin.math.abs
 
@@ -28,7 +29,7 @@ class FxStage {
     /** Whether going from [old] to [new] switches or reloads something big enough to need a fade. */
     fun needsFade(old: FxPlan?, new: FxPlan): Boolean {
         if (old == null) return false
-        return old.ddc != new.ddc || old.liveProg != new.liveProg ||
+        return old.ddc != new.ddc || old.scripts != new.scripts ||
             (old.compander == null) != (new.compander == null) || old.compander?.granularity != new.compander?.granularity ||
             old.compander?.resolution != new.compander?.resolution || old.compander?.timeConstant != new.compander?.timeConstant ||
             (old.tube == null) != (new.tube == null) || (old.virtualBass == null) != (new.virtualBass == null) ||
@@ -73,31 +74,46 @@ class FxStage {
             JamesDspWrapper.setEarSafetySpeakerPaused(h, s?.paused ?: false)
             ok
         }
-        change(FxId.LIVEPROG, { it.liveProg }) { s -> script(h, s) }
-        // a script that did not compile reports its error instead of the generic text
-        new.liveProg?.let { s -> FxStatus.blockedReason(FxId.LIVEPROG, s.text.hashCode())?.let { FxStatus.set(FxId.LIVEPROG, FxState.Failed(it)) } }
+        scripts(h, old, new)
         for ((id, note) in new.notes) FxStatus.set(id, note)
         if (old != null) for (id in old.notes.keys - new.notes.keys) if (FxStatus.flow.value[id] == old.notes[id]) FxStatus.set(id, null)
         FxStatus.set(FxId.PARAMETRIC, if (new.parametric) FxState.Ok else null)
     }
 
-    private fun script(h: Long, s: ScriptPlan?): Boolean {
-        if (s == null) return JamesDspWrapper.setLiveprog(h, false, "", "")
-        scriptResult = null
-        val sent = JamesDspWrapper.setLiveprog(h, true, s.id, s.text)
-        val (code, message) = scriptResult ?: (0 to "the script is empty")
-        if (sent && code > 0) return true
-        JamesDspWrapper.setLiveprog(h, false, "", "")
-        FxStatus.block(FxId.LIVEPROG, s.text.hashCode(), message ?: scriptError(code))
-        return false
+    /** Only the slots whose script changed are sent again, so the others keep running as they were. */
+    private fun scripts(h: Long, old: FxPlan?, new: FxPlan) {
+        for (slot in 0 until SLOTS) {
+            val s = new.scripts[slot]
+            // a new engine has every slot empty already
+            if (old?.scripts?.get(slot) == s) continue
+            if (s == null) runCatching { JamesDspWrapper.setLiveprog(h, slot, false, "", "") }
+            else runCatching { script(h, slot, s) }.onFailure { FxStatus.setScript(s.id, FxState.Unavailable(it.toString())) }
+        }
+        val running = new.scripts.values.map { it.id }.toSet()
+        // one that did not compile keeps reporting why
+        for (id in FxStatus.scripts.value.keys - running - new.scriptNotes.keys) FxStatus.setScript(id, null)
+        for ((id, note) in new.scriptNotes) FxStatus.setScript(id, note)
     }
 
-    /** Reports and blocks a script the engine switched off for giving invalid samples. */
-    fun checkScript(h: Long, current: ScriptPlan?) {
-        if (current == null || !JamesDspWrapper.takeLiveprogInvalid(h)) return
-        val why = "the script produced invalid audio and was switched off"
-        FxStatus.block(FxId.LIVEPROG, current.text.hashCode(), why)
-        FxStatus.set(FxId.LIVEPROG, FxState.Failed(why))
+    private fun script(h: Long, slot: Int, s: ScriptPlan) {
+        scriptResult = null
+        val sent = JamesDspWrapper.setLiveprog(h, slot, true, s.id, s.text)
+        val (code, message) = scriptResult ?: (0 to "the script is empty")
+        if (sent && code > 0) { FxStatus.setScript(s.id, FxState.Ok); return }
+        JamesDspWrapper.setLiveprog(h, slot, false, "", "")
+        val why = message ?: scriptError(code)
+        FxStatus.blockScript(s.id, s.text.hashCode(), why)
+        FxStatus.setScript(s.id, FxState.Failed(why))
+    }
+
+    /** Reports and blocks each script the engine switched off for giving invalid samples. */
+    fun checkScripts(h: Long, current: Map<Int, ScriptPlan>) {
+        for ((slot, s) in current) {
+            if (!JamesDspWrapper.takeLiveprogInvalid(h, slot)) continue
+            val why = "the script produced invalid audio and was switched off"
+            FxStatus.blockScript(s.id, s.text.hashCode(), why)
+            FxStatus.setScript(s.id, FxState.Failed(why))
+        }
     }
 
     /** Media volume below full, in dB (0 or positive), for the loudness curve and the level estimate. */
@@ -139,6 +155,8 @@ class FxStage {
 
     companion object {
         private const val MAX_SAMPLE = 1000f
+        /** Depth surround's slot and the user's three. */
+        private const val SLOTS = 1 + LiveProgConfig.MAX_STACK
         fun scriptError(code: Int) = when (code) {
             0 -> "the script has no @init section"
             -2 -> "the script has no @sample section"

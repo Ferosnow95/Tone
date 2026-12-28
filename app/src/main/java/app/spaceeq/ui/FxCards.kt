@@ -39,6 +39,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import app.spaceeq.core.PipelineStages
+import app.spaceeq.core.ScriptRef
 import app.spaceeq.core.CompanderConfig
 import app.spaceeq.core.DeviceClass
 import app.spaceeq.core.DynLoudnessConfig
@@ -97,7 +110,12 @@ fun NeedsCapture(blocked: PlayerRow) {
 @Composable
 fun FxNote(id: FxId) {
     val status by FxStatus.flow.collectAsState()
-    when (val s = status[id]) {
+    StateLine(status[id])
+}
+
+@Composable
+private fun StateLine(s: FxState?) {
+    when (s) {
         is FxState.Failed -> Text("Failed: ${s.error}", color = Accents.WARNING.primary, fontSize = 13.sp)
         is FxState.Unavailable -> Text("Not running: ${s.why}", color = Accents.WARNING.primary, fontSize = 13.sp)
         else -> {}
@@ -341,6 +359,13 @@ private fun ScriptParams(id: String, values: Map<String, Float>) {
     if (values.isNotEmpty()) ChipFlow { PresetChip("Reset parameters", false) { setEffects { f -> f.copy(liveProg = f.liveProg.copy(values = f.liveProg.values - id)) } } }
 }
 
+/** What the engine last said about one script. */
+@Composable
+private fun ScriptNote(id: String) {
+    val status by FxStatus.scripts.collectAsState()
+    StateLine(status[id])
+}
+
 @Composable
 fun DepthCard(enabled: Boolean) {
     val p by Engine.profile.collectAsState()
@@ -348,61 +373,119 @@ fun DepthCard(enabled: Boolean) {
     val id = LiveProgConfig.DEPTH
     val values = l.values[id].orEmpty()
     val strength = remember(values) { FxRepo.params(id, values).firstOrNull()?.value?.roundToInt() }
-    val other = if (l.scriptsOn) remember(l.script) { scriptName(l.script) } else null
     val summary = when {
         !enabled -> "Needs capture"
-        other != null -> "Off while the script \"$other\" runs"
         strength == 0 -> "Off"
         else -> "Short cross-delays" + (strength?.let { " · strength $it" } ?: "")
     }
     EffectCard("depthfx", "Depth surround", summary, l.depthOn, { on -> setEffects { it.copy(liveProg = it.liveProg.depth(on)) } }, available = enabled, idle = strength == 0) {
         ScriptParams(id, values)
-        Note("Runs as the one LiveProg script, so it and the Scripts card take turns.")
-        if (l.depthOn) FxNote(FxId.LIVEPROG)
+        if (l.depthOn) ScriptNote(id)
     }
 }
 
-private fun scriptName(id: String) = FxRepo.scripts().firstOrNull { it.id == id }?.name ?: id.substringAfter(':').substringBeforeLast('.')
+private const val UP = "M12 19V5M6 11l6-6 6 6"
+private const val DOWN = "M12 5v14M6 13l6 6 6-6"
+
+/** An arrow button. At the end of the list it stays focusable, so the D-pad does not lose its place, and only looks spent. */
+@Composable
+private fun MoveButton(icon: String, label: String, possible: Boolean, onClick: () -> Unit) {
+    val a = LocalAccent.current
+    Box(
+        Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label; if (!possible) stateDescription = "Not possible here" },
+        contentAlignment = Alignment.Center,
+    ) { SvgIcon(icon, if (possible) a.text else a.muted.copy(alpha = .35f), size = 20.dp) }
+}
+
+/** One script of the stack: name and switch, order and removal, and its parameters when opened. */
+@Composable
+private fun ScriptRow(place: Int, count: Int, ref: ScriptRef, name: String, blurb: String, values: Map<String, Float>, open: Boolean, onOpen: () -> Unit) {
+    val a = LocalAccent.current
+    fun change(f: (LiveProgConfig) -> LiveProgConfig) = setEffects { it.copy(liveProg = f(it.liveProg)) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).border(1.dp, a.outline, RoundedCornerShape(16.dp)).padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = if (open) "Close $name" else "Open $name", onClick = onOpen)
+                    .semantics { stateDescription = if (open) "Expanded" else "Collapsed" },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("${place + 1}. $name", color = a.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                SvgIcon(if (open) "M7 14l5-5 5 5" else "M7 10l5 5 5-5", a.muted, size = 20.dp)
+            }
+            FxSwitch(ref.on, { on -> change { it.enable(ref.id, on) } }, name)
+        }
+        ScriptNote(ref.id)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            MoveButton(UP, "Move $name up", place > 0) { change { it.move(ref.id, -1) } }
+            MoveButton(DOWN, "Move $name down", place < count - 1) { change { it.move(ref.id, 1) } }
+            Box(Modifier.weight(1f))
+            TextButton({ change { it.remove(ref.id) } }, Modifier.semantics { contentDescription = "Remove $name" }) { Text("Remove", color = a.primary) }
+        }
+        AnimatedVisibility(open) {
+            Column(Modifier.padding(end = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (blurb.isNotEmpty()) Note(blurb)
+                ScriptParams(ref.id, values)
+            }
+        }
+    }
+}
 
 @Composable
 fun ScriptsCard(enabled: Boolean) {
+    val a = LocalAccent.current
     val p by Engine.profile.collectAsState()
     val changes by FxRepo.changes.collectAsState()
     val scope = rememberCoroutineScope()
     var failed by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
+    var opened by rememberSaveable { mutableStateOf("") }
     val l = p.fx.liveProg
     val scripts = remember(changes) { FxRepo.scripts().filter { !it.hidden && it.id != LiveProgConfig.DEPTH } }
-    val chosen = scripts.firstOrNull { it.id == l.picked }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+    fun name(id: String) = scripts.firstOrNull { it.id == id }?.name ?: PipelineStages.scriptName(id)
+    fun add(id: String) = setEffects { it.copy(liveProg = it.liveProg.add(id)) }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
             val id = withContext(Dispatchers.IO) { FxRepo.importScript(uri) }
             failed = id == null
-            if (id != null) setEffects { it.copy(liveProg = it.liveProg.pick(id)) }
+            if (id != null) add(id)
         }
     }
     val summary = when {
         !enabled -> "Needs capture"
-        l.depthOn -> "Off while Depth surround runs"
-        chosen == null -> "No script chosen"
-        else -> chosen.name
+        l.stack.isEmpty() -> "No script added"
+        !l.scriptsOn -> "Off"
+        else -> l.active.joinToString(" · ") { name(it) }
     }
-    // with nothing chosen there is nothing to switch on, so the header only opens the card
-    EffectCard("scripts", "Scripts", summary, l.scriptsOn, if (chosen == null) null else ({ on -> setEffects { it.copy(liveProg = it.liveProg.scripts(on)) } }), available = enabled) {
-        SelectField(
-            "LiveProg script",
-            scripts.map { SelectItem(it.id, it.name, if (it.user) "My scripts" else "Included", it.blurb.ifEmpty { null }, deletable = it.user) },
-            l.picked.ifEmpty { null }, { id -> setEffects { it.copy(liveProg = it.liveProg.pick(id)) } }, placeholder = "Choose a script",
-            actionLabel = "Import", onAction = { picker.launch(arrayOf("*/*")) },
-            onDelete = { id ->
-                FxRepo.deleteScript(id)
-                if (l.picked == id) setEffects { it.copy(liveProg = it.liveProg.copy(picked = "", on = it.liveProg.depthOn, script = if (it.liveProg.script == id) "" else it.liveProg.script)) }
-            },
-        )
-        if (chosen != null && chosen.blurb.isNotEmpty()) Note(chosen.blurb)
-        if (l.depthOn) Hint("Only one script runs at a time. Switching this on turns Depth surround off.")
-        if (chosen != null) ScriptParams(chosen.id, l.values[chosen.id].orEmpty())
-        else Note("Import takes .eel files.")
+    // with nothing added there is nothing to switch on, so the header only opens the card
+    EffectCard(
+        "scripts", "Scripts", summary, l.scriptsOn, if (l.stack.isEmpty()) null else ({ on -> setEffects { it.copy(liveProg = it.liveProg.scripts(on)) } }),
+        available = enabled, keepOpen = true,
+    ) {
+        Note(if (l.stack.isEmpty()) "Add up to three. Import takes .eel files." else "They run from top to bottom.")
+        l.stack.forEachIndexed { i, ref ->
+            key(ref.id) {
+                ScriptRow(i, l.stack.size, ref, name(ref.id), scripts.firstOrNull { it.id == ref.id }?.blurb.orEmpty(), l.values[ref.id].orEmpty(), opened == ref.id) {
+                    opened = if (opened == ref.id) "" else ref.id
+                }
+            }
+        }
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).alpha(if (l.full) .45f else 1f).clip(RoundedCornerShape(16.dp)).border(1.dp, a.primary, RoundedCornerShape(16.dp))
+                .clickable(enabled = !l.full, role = Role.Button) { picking = true }.semantics(mergeDescendants = true) { contentDescription = "Add script" },
+            contentAlignment = Alignment.Center,
+        ) { Text("Add script", color = a.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+        if (l.full) Note("Three scripts is the limit. Remove one to add another.")
         if (failed) Text("That file is not a script: it needs a .eel name and @init and @sample sections.", color = Accents.WARNING.primary, fontSize = 13.sp)
-        if (!l.depthOn) FxNote(FxId.LIVEPROG)
+    }
+    if (picking) {
+        val items = scripts.filter { s -> l.stack.none { it.id == s.id } }
+            .map { SelectItem(it.id, it.name, it.group, it.blurb.ifEmpty { null }, deletable = it.user) }
+        SelectSheet(
+            "Add script", items, null, { picking = false; opened = it; add(it) }, { picking = false }, "Import",
+            { picking = false; importer.launch(arrayOf("*/*")) },
+            { id -> FxRepo.deleteScript(id); setEffects { it.copy(liveProg = it.liveProg.remove(id)) } },
+        )
     }
 }

@@ -17,6 +17,8 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.SemanticsMatcher
@@ -438,7 +440,7 @@ class ScreenShots {
                     loudness = app.spaceeq.core.DynLoudnessConfig(true),
                     hearing = app.spaceeq.core.HearingConfig(true, 60),
                     earSafety = app.spaceeq.core.EarSafetyConfig(true, app.spaceeq.core.SafetyMode.AUTO_GUARD),
-                    liveProg = app.spaceeq.core.LiveProgConfig().pick("builtin:stereowide.eel").depth(true),
+                    liveProg = app.spaceeq.core.LiveProgConfig().add("builtin:stereowide.eel").depth(true),
                     reverb = app.spaceeq.core.ReverbEngineConfig(19, true),
                 ),
             )
@@ -492,21 +494,100 @@ class ScreenShots {
     @Test @Config(sdk = [37], qualifiers = "w900dp-h1400dp-xhdpi") fun youtubeDynamics() = cards("needs-capture-dynamics", 4, youtube = true)
     @Test @Config(sdk = [37], qualifiers = FOLDED) fun youtubeDynamicsFolded() = cards("needs-capture-dynamics-folded", 4, youtube = true)
 
-    private fun scripts(name: String) {
+    private fun tap(description: String) {
+        rule.onNodeWithContentDescription(description).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
+    }
+
+    private fun scriptsCard(stack: app.spaceeq.core.LiveProgConfig = app.spaceeq.core.LiveProgConfig()) {
         fake(false, UiSettings())
+        Engine.updateProfile { it.copy(fx = it.fx.copy(liveProg = stack)) }
+        app.spaceeq.core.FxStatus.clear()
         rule.setContent { CompositionLocalProvider(LocalStillFrame provides StillFrame(FloatArray(56) { .4f })) { SpaceEqRoot({}, 4, 0) } }
         rule.waitForIdle()
         app.spaceeq.core.FxRepo.init(rule.activity)
-        rule.onNodeWithText("Scripts").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("Scripts").performScrollTo()
+        // a card that is on is open already
+        if (!exists("Add script")) rule.onNodeWithText("Scripts").performSemanticsAction(SemanticsActions.OnClick)
         rule.waitForIdle()
-        rule.onNodeWithContentDescription("LiveProg script: Choose a script").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
-        rule.waitForIdle()
-        assertTrue(exists("Import"))
-        screen(name)
     }
 
-    @Test @Config(sdk = [37], qualifiers = FOLDED) fun scriptsFolded() = scripts("scripts-sheet-folded")
-    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun scriptsHandheld() = scripts("scripts-sheet-760x427")
+    private fun picker(name: String) {
+        scriptsCard()
+        tap("Add script")
+        for (t in listOf("Fix", "De-esser", "Import")) assertTrue(t, exists(t))
+        screen(name)
+        rule.onNodeWithText("De-esser").performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
+        assertEquals(listOf("builtin:deesser.eel"), Engine.profile.value.fx.liveProg.stack.map { it.id })
+    }
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun scriptPickerFolded() = picker("scripts-sheet-folded")
+    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun scriptPickerHandheld() = picker("scripts-sheet-760x427")
+    /** A tall window shows every group at once. */
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h2200dp-xhdpi") fun scriptPickerWhole() {
+        scriptsCard()
+        tap("Add script")
+        screen("scripts-sheet-groups")
+    }
+
+    private fun three() = app.spaceeq.core.LiveProgConfig().add("builtin:viper_dynamicbass_preset.eel").add("builtin:tremolo.eel").add("builtin:tape.eel")
+        .enable("builtin:tremolo.eel", false)
+
+    private fun stack(name: String, then: () -> Unit = {}) {
+        scriptsCard(three())
+        then()
+        // to the end of the page, clear of the floating bar
+        repeat(3) {
+            rule.onRoot().performTouchInput { swipe(Offset(width * .75f, height * .5f), Offset(width * .75f, height * .2f), 300) }
+            rule.waitForIdle()
+        }
+        screen(name)
+        app.spaceeq.core.FxStatus.clear()
+    }
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun scriptStackFolded() = stack("scripts-three-folded") {
+        rule.onNodeWithContentDescription("Add script").assertIsNotEnabled()
+        assertTrue(exists("Three scripts is the limit"))
+    }
+    @Test @Config(sdk = [37], qualifiers = UNFOLDED) fun scriptStackUnfolded() = stack("scripts-three-unfolded")
+    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun scriptStackHandheld() = stack("scripts-three-760x427")
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h1500dp-xhdpi") fun scriptStackExpanded() = stack("scripts-three-expanded") {
+        rule.onNodeWithText("2. Tremolo and auto-pan").performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
+        assertTrue(exists("Rate (Hz)"))
+    }
+    @Test @Config(sdk = [37], qualifiers = FOLDED, fontScale = 1.3f) fun scriptStackFailed() = stack("scripts-three-failed") {
+        app.spaceeq.core.FxStatus.setScript("builtin:tape.eel", app.spaceeq.core.FxState.Failed("the script produced invalid audio and was switched off"))
+        rule.waitForIdle()
+        assertTrue(exists("Failed:"))
+    }
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun scriptPipeline() = shot("scripts-pipeline", 3, then = {
+        Engine.updateProfile { it.copy(fx = it.fx.copy(liveProg = three().enable("builtin:tremolo.eel", true).depth(true))) }
+    }, check = { assertTrue(exists("Bass presets")); assertTrue(exists("Tremolo")) })
+
+    /** Every control of a row works from the D-pad, and an entry can be moved twice without losing the place. */
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun scriptRowsFromThePad() {
+        scriptsCard(three())
+        fun ids() = Engine.profile.value.fx.liveProg.stack.map { it.id.removePrefix("builtin:").removeSuffix(".eel") }
+        padMode()
+        val down = rule.onNodeWithContentDescription("Move Tape up")
+        down.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
+        rule.waitForIdle()
+        down.assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        rule.waitForIdle()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        rule.waitForIdle()
+        assertEquals(listOf("tape", "viper_dynamicbass_preset", "tremolo"), ids())
+        for (d in listOf("Move Tape down", "Remove Tape", "Tape on or off")) rule.onNodeWithContentDescription(d).assertExists()
+        tap("Tape on or off")
+        assertEquals(false, Engine.profile.value.fx.liveProg.stack.first().on)
+        tap("Remove Tape")
+        assertEquals(listOf("viper_dynamicbass_preset", "tremolo"), ids())
+        rule.onNodeWithContentDescription("Add script").assertIsEnabled()
+    }
 
     private fun hearing(name: String, to: Int) = shot(name, 2, then = {
         app.spaceeq.core.FxRepo.init(rule.activity)

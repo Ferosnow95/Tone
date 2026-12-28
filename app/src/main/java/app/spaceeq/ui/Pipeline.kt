@@ -28,6 +28,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -104,10 +108,11 @@ fun PipelineScreen(chip: String?, scroll: androidx.compose.foundation.ScrollStat
                     Text(if (captured) "capture engine" else "insert · priority max", color = a.text.copy(alpha = .75f), fontSize = 12.sp)
                 }
                 stages.chunked(4).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // a script's name may take two lines; the tiles of a row stay the same height
+                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         row.forEach { (n, st) ->
-                            Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if (st) a.primary else a.bg.copy(alpha = .45f)).padding(vertical = 10.dp, horizontal = 2.dp), contentAlignment = Alignment.Center) {
-                                Text(n, color = if (st) a.onPrimary else a.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp)).background(if (st) a.primary else a.bg.copy(alpha = .45f)).padding(vertical = 10.dp, horizontal = 2.dp), contentAlignment = Alignment.Center) {
+                                Text(n, color = if (st) a.onPrimary else a.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                             }
                         }
                         repeat(4 - row.size) { Box(Modifier.weight(1f)) }

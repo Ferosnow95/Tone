@@ -23,8 +23,8 @@ data class FxEnv(
     val ddc: DdcData? = null,
     /** Saved hearing match result for the current output. */
     val hearing: HearingResult? = null,
-    /** Text of the profile's LiveProg script, null when it cannot be read. */
-    val script: String? = null,
+    /** Texts of the profile's running scripts by id; one that cannot be read is absent. */
+    val scripts: Map<String, String> = emptyMap(),
     val speaker: Boolean = false,
 )
 
@@ -46,7 +46,10 @@ data class FxPlan(
     /** The filters include the hearing match, respectively the parametric EQ. */
     val hearing: Boolean = false, val parametric: Boolean = false,
     val safety: SafetyPlan? = null,
-    val liveProg: ScriptPlan? = null,
+    /** Scripts to run, by engine slot; a slot without one is off. */
+    val scripts: Map<Int, ScriptPlan> = emptyMap(),
+    /** Scripts that are wanted but cannot run, by id. */
+    val scriptNotes: Map<String, FxState> = emptyMap(),
     val reverbPreset: Int? = null,
     val irMode: IrMode = IrMode.ORIGINAL, val irNormalise: Boolean = false,
     /** Effects that are wanted but cannot run, with the reason. */
@@ -90,31 +93,31 @@ data class FxPlan(
             }
             if (tone && c.hearing.on && env.hearing == null) notes[FxId.HEARING] = FxState.Unavailable("no hearing test saved for this output")
             val safety = c.earSafety.takeIf { it.on }?.let { safety(it, env.speaker) }
-            var live: ScriptPlan? = null
-            val l = c.liveProg
-            if (l.on && l.script.isNotEmpty()) {
-                val text = env.script?.let { apply(it, l.values[l.script].orEmpty()) }
-                val why = text?.let { FxStatus.blockedReason(FxId.LIVEPROG, it.hashCode()) }
+            val scripts = LinkedHashMap<Int, ScriptPlan>()
+            val scriptNotes = LinkedHashMap<String, FxState>()
+            for ((slot, id) in c.liveProg.slots()) {
+                val text = env.scripts[id]?.let { apply(id, it, c.liveProg.values[id].orEmpty()) }
+                val why = text?.let { FxStatus.blockedScript(id, it.hashCode()) }
                 when {
-                    text == null -> notes[FxId.LIVEPROG] = FxState.Unavailable("the script cannot be read")
-                    why != null -> notes[FxId.LIVEPROG] = FxState.Failed(why)
-                    else -> live = ScriptPlan(l.script, text)
+                    text == null -> scriptNotes[id] = FxState.Unavailable("the script cannot be read")
+                    why != null -> scriptNotes[id] = FxState.Failed(why)
+                    else -> scripts[slot] = ScriptPlan(id, text)
                 }
             }
             val reverb = c.reverb.preset.takeIf { c.reverb.useEngine && sw.reverbOn && p.space.amount > 0 }
 
             return Built(
-                FxPlan(left, right, ddc, comp, tube, vb, loud, hear != null, para && c.parametric.bands.isNotEmpty(), safety, live, reverb, c.convolver.mode, c.convolver.normalise, notes),
+                FxPlan(left, right, ddc, comp, tube, vb, loud, hear != null, para && c.parametric.bands.isNotEmpty(), safety, scripts, scriptNotes, reverb, c.convolver.mode, c.convolver.normalise, notes),
                 auto != null, para, ddc != null,
             )
         }
 
-        private var memo: Triple<String, Map<String, Float>, String>? = null
+        private val memo = HashMap<String, Triple<String, Map<String, Float>, String>>()
 
-        /** The plan is rebuilt on every tick, so the script is only rewritten when it or its values change. */
-        @Synchronized private fun apply(text: String, values: Map<String, Float>): String {
-            memo?.let { if (it.first == text && it.second == values) return it.third }
-            return EelParser.apply(text, values).also { memo = Triple(text, values, it) }
+        /** The plan is rebuilt on every tick, so a script is only rewritten when it or its values change. */
+        @Synchronized private fun apply(id: String, text: String, values: Map<String, Float>): String {
+            memo[id]?.let { if (it.first == text && it.second == values) return it.third }
+            return EelParser.apply(text, values).also { memo[id] = Triple(text, values, it) }
         }
 
         private fun safety(c: EarSafetyConfig, speaker: Boolean) = SafetyPlan(

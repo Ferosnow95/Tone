@@ -447,8 +447,7 @@ void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
 	if (jdsp->ddcEnabled)
 		DDCProcess(jdsp, n);
 	// Live programmable
-	if (jdsp->liveprogEnabled)
-		LiveProgProcess(jdsp, n);
+	LiveProgProcess(jdsp, n);
 	// BS2B / HRTF Crossfeed
 	if (jdsp->crossfeedEnabled)
 		CrossfeedProcess(jdsp, n);
@@ -1199,7 +1198,6 @@ void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
 	StereoEnhancementConstructor(jdsp);
 	StereoEnhancementDisable(jdsp);
 	VacuumTubeDisable(jdsp);
-	LiveProgDisable(jdsp);
 	DDCConstructor(jdsp);
 	DDCDisable(jdsp);
 	CrossfeedConstructor(jdsp);

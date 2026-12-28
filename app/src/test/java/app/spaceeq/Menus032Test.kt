@@ -9,21 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Menus032Test {
-    private val depth = LiveProgConfig.DEPTH
-
-    @Test fun depthAndScriptsShareOneSlotWithoutLosingTheChoice() {
-        val mine = LiveProgConfig().pick("builtin:stereowide.eel")
-        assertTrue(mine.scriptsOn); assertFalse(mine.depthOn)
-        val d = mine.depth(true)
-        assertTrue(d.depthOn); assertFalse(d.scriptsOn); assertEquals("builtin:stereowide.eel", d.picked)
-        val back = d.scripts(true)
-        assertTrue(back.scriptsOn); assertFalse(back.depthOn); assertEquals("builtin:stereowide.eel", back.script)
-        // switching the idle card off leaves the running one alone
-        assertTrue(back.depth(false).scriptsOn)
-        assertTrue(d.scripts(false).depthOn)
-        assertEquals(d, FxJson.fromJson(FxJson.toJson(EffectsConfig(liveProg = d))).liveProg)
-    }
-
     @Test fun stylesKeepTheNewEffects() {
         val fx = EffectsConfig(tube = TubeConfig(true, 4f), reverb = ReverbEngineConfig(19, true), liveProg = LiveProgConfig().depth(true),
             parametric = ParametricConfig(true, listOf(PeqBand())))

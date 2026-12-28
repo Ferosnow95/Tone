@@ -4,6 +4,17 @@ package app.spaceeq.core
 object PipelineStages {
     data class Stage(val name: String, val on: Boolean)
 
+    /** Depth surround when it runs, then each script in use under its name, else one idle tile. */
+    private fun scripts(c: LiveProgConfig, on: Boolean): List<Stage> {
+        val running = if (on) c.slots().values.map { if (it == LiveProgConfig.DEPTH) "Depth" else TILE_NAMES[it] ?: scriptName(it) } else emptyList()
+        return if (running.isEmpty()) listOf(Stage("Script", false)) else running.map { Stage(it, true) }
+    }
+
+    /** Names too long for a tile. */
+    private val TILE_NAMES = mapOf("builtin:tremolo.eel" to "Tremolo", "builtin:viper_dynamicbass_preset.eel" to "Bass presets", "builtin:viper_dynamicbass.eel" to "Bass manual")
+
+    fun scriptName(id: String): String = EelCatalog.all.firstOrNull { it.id == id }?.name ?: id.substringAfter(':').removeSuffix(".eel")
+
     /**
      * [captured]: the current app runs on the capture engine, which alone has the extra effects.
      * [on]: Tone is enabled.
@@ -49,7 +60,7 @@ object PipelineStages {
             st("Target", target), st("EQ", eq), st("Bass", bass), st("Loud", loud),
             st("Convolver", on && sw.convolverOn && c.convolverFile.isNotEmpty()),
             if (nativeDdc) st("DDC", ddcOn) else null,
-            st(if (x.liveProg.script == LiveProgConfig.DEPTH) "Depth" else "Script", on && x.liveProg.on && x.liveProg.script.isNotEmpty()),
+            *scripts(x.liveProg, on).toTypedArray(),
             st("Crossfeed", on && sw.crossfeedOn),
             st("Widen", on && sw.widenOn && c.widen > 0),
             st("Studio", studio),

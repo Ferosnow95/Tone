@@ -304,7 +304,7 @@ object CaptureController {
         val r = Engine.route.value
         val env = FxEnv(
             autoEq = Engine.autoEq.value?.profile, ddc = Engine.ddc.value, hearing = FxRepo.hearingFor(r.key),
-            script = p.fx.liveProg.takeIf { it.on }?.let { FxRepo.scriptText(it.script) }, speaker = r.cls == DeviceClass.SPEAKER,
+            scripts = p.fx.liveProg.slots().values.mapNotNull { id -> FxRepo.scriptText(id)?.let { id to it } }.toMap(), speaker = r.cls == DeviceClass.SPEAKER,
         )
         return CapturePlan.build(p, Engine.plan(), env)
     }
@@ -430,8 +430,9 @@ object CaptureController {
                 .put("crossfeedMode", p.crossfeedMode ?: JSONObject.NULL).put("widen", p.widen ?: JSONObject.NULL).put("convolver", p.convolverFile ?: JSONObject.NULL)
                 .put("fx", "filters=${p.fx.left.size}/${p.fx.right.size} ddc=${p.fx.ddc != null} compander=${p.fx.compander != null} tube=${p.fx.tube} " +
                     "virtualBass=${p.fx.virtualBass != null} loudness=${p.fx.loudness != null} hearing=${p.fx.hearing} earSafety=${p.fx.safety != null} " +
-                    "liveProg=${p.fx.liveProg?.id} reverbPreset=${p.fx.reverbPreset} irMode=${p.fx.irMode} irNormalise=${p.fx.irNormalise}")
+                    "scripts=${p.fx.scripts.entries.joinToString { "${it.key}:${it.value.id}" }} reverbPreset=${p.fx.reverbPreset} irMode=${p.fx.irMode} irNormalise=${p.fx.irNormalise}")
                 .put("fxStatus", JSONObject(FxStatus.flow.value.entries.associate { it.key.name to it.value.toString() } as Map<*, *>))
+                .put("scriptStatus", JSONObject(FxStatus.scripts.value.entries.associate { it.key to it.value.toString() } as Map<*, *>))
                 .put("sessionEffects", p.session?.let { s -> "reverb=${s.reverb != null} virtualizer=${s.virt != null} dynamics=${s.mbc.on}" } ?: "none"))
             chain?.let { o.put("sessionChain", it.describe()) }
             o

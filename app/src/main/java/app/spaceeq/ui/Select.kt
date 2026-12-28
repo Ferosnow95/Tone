@@ -102,7 +102,7 @@ fun SelectField(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SelectSheet(
+fun SelectSheet(
     title: String, items: List<SelectItem>, selected: String?, onSelect: (String) -> Unit, onClose: () -> Unit,
     actionLabel: String?, onAction: () -> Unit, onDelete: (String) -> Unit,
 ) {

@@ -33,15 +33,16 @@ fun cardExpanded(on: Boolean, saved: Boolean?, peeked: Boolean): Boolean = if (o
  * A collapsible card for one effect: title, a line saying what it is set to, and its switch.
  * [id] keys the saved open state. Pass null for [onToggle] when there is nothing to switch.
  * [available] false shows only the header, dimmed, for an effect that cannot run here.
+ * [keepOpen] keeps an open card open when it is switched off, for one that has switches inside.
  */
 @Composable
 fun EffectCard(
     id: String, title: String, summary: String, on: Boolean, onToggle: ((Boolean) -> Unit)?,
-    dimmed: Boolean = !on, available: Boolean = true, idle: Boolean = false, content: @Composable () -> Unit,
+    dimmed: Boolean = !on, available: Boolean = true, idle: Boolean = false, keepOpen: Boolean = false, content: @Composable () -> Unit,
 ) {
     val a = LocalAccent.current
     val ui by Engine.ui.collectAsState()
-    var peeked by rememberSaveable(id, on) { mutableStateOf(false) }
+    var peeked by rememberSaveable(id, on && !keepOpen, keepOpen) { mutableStateOf(false) }
     // an effect set to nothing starts closed like one that is off; one already open stays open while it is dragged there
     val active = on && !idle
     val expanded = available && cardExpanded(active, ui.cards[id], peeked)

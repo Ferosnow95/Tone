@@ -421,7 +421,12 @@ typedef struct
 	float *vmFs, *input1, *input2;
 	int compileSucessfully;
     int active;
+	int enabled;
+	// Set when the script gave a sample that is not finite or absurdly large; it is then switched off
+	int invalid;
 } LiveProg;
+// Script slots, run in this order: 0 is Depth surround, the others are the user's stack
+#define LIVEPROG_SLOTS 4
 typedef struct
 {
 	double b0, b1, b2, a1, a2;
@@ -631,9 +636,8 @@ typedef struct dspsys
 	// Convolver
 	int convolverEnabled;
 	Convolver1D conv;
-	// Live programmable effect
-	int liveprogEnabled;
-	LiveProg eel;
+	// Live programmable effects
+	LiveProg eel[LIVEPROG_SLOTS];
 	// Arbitrary magnitude response
 	int arbitraryMagEnabled, arbMagForceRefresh;
 	arbitraryMagnitude arbMag;
@@ -685,8 +689,6 @@ typedef struct dspsys
 	pthread_mutex_t m_in_processing;
 	// Largest absolute level per channel entering the output limiter (after post gain) since last read
 	float preLimPeakL, preLimPeakR;
-	// Set when the Liveprog script gave a sample that is not finite or absurdly large; it is then switched off
-	int liveprogInvalid;
 	// Random number and related
 	uint64_t rndstate[2];
 } JamesDSPLib;
@@ -749,9 +751,10 @@ extern void VacuumTubeProcess(JamesDSPLib *jdsp, size_t n);
 extern const char* checkErrorCode(int errCode);
 extern void LiveProgConstructor(JamesDSPLib *jdsp);
 extern void LiveProgDestructor(JamesDSPLib *jdsp);
-extern int LiveProgStringParser(JamesDSPLib *jdsp, char *eelCode);
-extern void LiveProgEnable(JamesDSPLib *jdsp);
-extern void LiveProgDisable(JamesDSPLib *jdsp);
+extern int LiveProgStringParser(JamesDSPLib *jdsp, int slot, char *eelCode);
+extern void LiveProgEnable(JamesDSPLib *jdsp, int slot);
+extern void LiveProgDisable(JamesDSPLib *jdsp, int slot);
+extern void LiveProgRelease(JamesDSPLib *jdsp, int slot);
 extern void LiveProgProcess(JamesDSPLib *jdsp, size_t n);
 // DDC
 extern void DDCConstructor(JamesDSPLib *jdsp);

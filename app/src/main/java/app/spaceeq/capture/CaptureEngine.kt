@@ -143,7 +143,7 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
      * doing so stays in the filters, so the engine counts as failed.
      */
     fun checkOutput() {
-        if (handle != 0L) fx.checkScript(handle, applied?.fx?.liveProg)
+        if (handle != 0L) applied?.fx?.scripts?.let { fx.checkScripts(handle, it) }
         if (!invalid || failed != null) return
         val why = "the engine produced invalid audio"
         FxStatus.set(FxId.ENGINE, FxState.Failed(why))

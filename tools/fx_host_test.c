@@ -100,9 +100,9 @@ static char *slurp(const char *path)
 
 static int liveprog(JamesDSPLib *d, char *code)
 {
-	LiveProgDisable(d);
-	const int r = LiveProgStringParser(d, code);
-	if (r > 0) LiveProgEnable(d);
+	LiveProgDisable(d, 1);
+	const int r = LiveProgStringParser(d, 1, code);
+	if (r > 0) LiveProgEnable(d, 1);
 	return r;
 }
 
@@ -289,22 +289,21 @@ static void scripts(const char *dir, int count, char **files)
 		CHECK(r > 0 && allFinite() && rms(out) > 0.005 && peak <= 1.5, "%s: result %d, rms %.3f, peak %.2f", files[i], r, r > 0 ? rms(out) : 0.0, peak);
 		free(code);
 		/* switching off frees the VM, as the app does between scripts */
-		LiveProgDisable(d);
-		LiveProgDestructor(d);
+		LiveProgRelease(d, 1);
 	}
 	char broken[] = "desc: broken\n@init\nx = 1;\n@sample\nspl0 = spl0 * (;\n";
 	CHECK(liveprog(d, broken) <= 0, "a syntax error is reported");
-	LiveProgDisable(d);
+	LiveProgDisable(d, 1);
 	char nan[] = "desc: nan\n@init\nx = 0;\n@sample\nspl0 = sqrt(-1 - abs(spl0)) ; spl1 = log(-1);\n";
 	const int r = liveprog(d, nan);
 	music();
 	process(d);
 	int bad = 0;
 	for (int k = 0; k < LEN * 2; k++) if (!isfinite(out[k])) bad++;
-	CHECK(r > 0 && !bad && d->liveprogInvalid && !d->liveprogEnabled, "a script giving NaN is silenced and switched off");
+	CHECK(r > 0 && !bad && d->eel[1].invalid && !d->eel[1].enabled, "a script giving NaN is silenced and switched off");
 	process(d);
 	CHECK(difference() < 1e-4, "and the audio carries on untouched");
-	LiveProgDisable(d);
+	LiveProgDisable(d, 1);
 	drop(d);
 }
 
@@ -324,6 +323,8 @@ static void allOff(void)
 	drop(d);
 }
 
+#include "fx_script_test.h"
+
 /* arguments: DDC directory, script directory, script file names */
 int main(int argc, char **argv)
 {
@@ -338,6 +339,8 @@ int main(int argc, char **argv)
 	earSafety();
 	reverbs();
 	scripts(argv[2], argc - 3, argv + 3);
+	newScripts(argv[2]);
+	stack(argv[2], argc - 3, argv + 3);
 	JamesDSPGlobalMemoryDeallocation();
 	puts(failures ? "FAIL" : "PASS");
 	return failures != 0;

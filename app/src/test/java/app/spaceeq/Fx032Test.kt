@@ -29,7 +29,7 @@ class Fx032Test {
         CompanderConfig(true, .1f, 3, 1, gains = listOf(.1f, .2f, .3f, -.4f, -.5f, 0f, 1f)),
         TubeConfig(true, 6f), VirtualBassConfig(true, 40, 70), DynLoudnessConfig(true, 75, 60), HearingConfig(true, 80),
         EarSafetyConfig(true, SafetyMode.AUTO_GUARD, false, 90, 108, false),
-        LiveProgConfig(true, "builtin:depthsurround.eel", mapOf("builtin:depthsurround.eel" to mapOf("strength" to 500f))),
+        LiveProgConfig(depthOn = true, values = mapOf("builtin:depthsurround.eel" to mapOf("strength" to 500f))),
         ReverbEngineConfig(5, true), ConvolverOptions(IrMode.MINIMUM_PHASE, true),
     )
 
@@ -39,7 +39,7 @@ class Fx032Test {
         val o = ProfileJson.toJson(Profile()).also { it.remove("fx") }
         val p = ProfileJson.fromJson(JSONObject(o.toString()))
         assertEquals(EffectsConfig(), p.fx)
-        with(p.fx) { assertFalse(parametric.on || compander.on || tube.on || virtualBass.on || loudness.on || hearing.on || earSafety.on || liveProg.on || reverb.useEngine) }
+        with(p.fx) { assertFalse(parametric.on || compander.on || tube.on || virtualBass.on || loudness.on || hearing.on || earSafety.on || liveProg.depthOn || liveProg.scriptsOn || reverb.useEngine) }
         assertEquals(Profile(), p)
     }
 
@@ -158,24 +158,24 @@ class Fx032Test {
     }
 
     @Test fun switchesDecideWhatReachesTheEngine() {
-        val env = FxEnv(script = File(assets, "Liveprog/depthsurround.eel").readText(), hearing = HearingResult(List(5) { 4f }, List(5) { 0f }))
+        val env = FxEnv(scripts = mapOf(LiveProgConfig.DEPTH to File(assets, "Liveprog/depthsurround.eel").readText()), hearing = HearingResult(List(5) { 4f }, List(5) { 0f }))
         val p = flat.copy(fx = full())
         val c = plan(p, env)
         assertEquals(6f, c.fx.tube!!, 0f); assertEquals(.4f, c.fx.virtualBass!!.strength, 1e-6f); assertNotNull(c.fx.compander)
         assertEquals(.6, c.fx.loudness!!.strength, 1e-9); assertTrue(c.fx.hearing); assertTrue(c.fx.safety!!.autoGuard)
         assertEquals(5, c.fx.reverbPreset)
         assertNull("the engine reverb replaces the system one", c.session?.reverb)
-        assertTrue("strength = 500.00;" in c.fx.liveProg!!.text)
+        assertTrue("strength = 500.00;" in c.fx.scripts.getValue(0).text)
 
         val noTone = plan(p.copy(switches = p.switches.copy(tone = false, reverb = false)), env).fx
         assertNull(noTone.tube); assertNull(noTone.compander); assertNull(noTone.loudness); assertFalse(noTone.hearing)
         assertNull(noTone.reverbPreset)
-        assertNotNull("safety and scripts do not hang on the masters", noTone.safety); assertNotNull(noTone.liveProg)
+        assertNotNull("safety and scripts do not hang on the masters", noTone.safety); assertEquals(1, noTone.scripts.size)
 
         val speaker = plan(p, env.copy(speaker = true)).fx
         assertFalse(speaker.hearing); assertFalse(speaker.safety!!.paused)
         assertNotNull(plan(p, env.copy(hearing = null)).fx.notes[FxId.HEARING])
-        assertNotNull(plan(p, env.copy(script = null)).fx.notes[FxId.LIVEPROG])
+        assertNotNull(plan(p, env.copy(scripts = emptyMap())).fx.scriptNotes[LiveProgConfig.DEPTH])
 
         val none = plan(flat).fx
         assertEquals(app.spaceeq.capture.FxPlan(), none)

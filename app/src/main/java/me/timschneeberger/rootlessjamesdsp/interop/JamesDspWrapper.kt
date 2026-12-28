@@ -38,8 +38,9 @@ object JamesDspWrapper {
     external fun setEarSafetySpeakerPaused(self: JamesDspHandle, paused: Boolean)
     external fun getEarSafetyEstimatedDba(self: JamesDspHandle): Float
     external fun getEarSafetyReductionDb(self: JamesDspHandle): Float
-    external fun setLiveprog(self: JamesDspHandle, enable: Boolean, id: String, script: String): Boolean
-    external fun takeLiveprogInvalid(self: JamesDspHandle): Boolean
+    /** [slot] 0 is Depth surround, 1 to 3 the user's stack; they run in that order. */
+    external fun setLiveprog(self: JamesDspHandle, slot: Int, enable: Boolean, id: String, script: String): Boolean
+    external fun takeLiveprogInvalid(self: JamesDspHandle, slot: Int): Boolean
 
     /** Looked up by name from native code. */
     interface JamesDspCallbacks {

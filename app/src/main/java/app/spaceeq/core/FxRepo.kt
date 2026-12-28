@@ -10,7 +10,7 @@ import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
 
 /** A LiveProg script for the picker. */
-data class ScriptEntry(val id: String, val name: String, val blurb: String, val hidden: Boolean = false, val user: Boolean = false)
+data class ScriptEntry(val id: String, val name: String, val blurb: String, val hidden: Boolean = false, val user: Boolean = false, val group: String = "")
 
 /** Storage behind the extra effects: scripts, hearing results and the listening log. */
 object FxRepo {
@@ -39,10 +39,10 @@ object FxRepo {
 
     private fun userDir() = File(app.filesDir, "liveprog").also { it.mkdirs() }
 
-    fun scripts(): List<ScriptEntry> = EelCatalog.all.map { ScriptEntry(it.id, it.name, it.blurb, it.hidden) } +
+    fun scripts(): List<ScriptEntry> = EelCatalog.all.map { ScriptEntry(it.id, it.name, it.blurb, it.hidden, group = it.group) } +
         userDir().listFiles().orEmpty().sortedBy { it.name }.map { f ->
             val desc = scriptText("user:${f.name}")?.let { EelParser.parse(it).description }.orEmpty()
-            ScriptEntry("user:${f.name}", f.name.removeSuffix(".eel"), desc, user = true)
+            ScriptEntry("user:${f.name}", f.name.removeSuffix(".eel"), desc, user = true, group = "My scripts")
         }
 
     fun scriptText(id: String): String? {
