@@ -1,7 +1,12 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val signingFile = (providers.gradleProperty("toneSigning").orNull?.let(::File) ?: rootProject.file("keystore.properties")).takeIf { it.isFile }
+val signing = signingFile?.let { f -> Properties().apply { f.inputStream().use(::load) } }
 
 android {
     namespace = "app.spaceeq"
@@ -13,8 +18,8 @@ android {
         applicationId = "app.spaceeq"
         minSdk = 29
         targetSdk = 37
-        versionCode = 20
-        versionName = "0.3.3"
+        versionCode = 21
+        versionName = "0.3.3.1"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake {
@@ -40,11 +45,12 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = file("keystore/spaceeq.jks")
-            storePassword = "spaceeq-store"
-            keyAlias = "spaceeq"
-            keyPassword = "spaceeq-store"
+        // the release key lives outside the repository; see docs/SIGNING.md
+        if (signing != null) create("release") {
+            storeFile = signingFile!!.resolveSibling(signing.getProperty("storeFile"))
+            storePassword = signing.getProperty("storePassword")
+            keyAlias = signing.getProperty("keyAlias")
+            keyPassword = signing.getProperty("keyPassword")
         }
     }
 
@@ -53,7 +59,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName(if (signing != null) "release" else "debug")
         }
     }
 

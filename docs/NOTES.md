@@ -2,6 +2,10 @@
 
 How Tone works inside, and what changed in each version. The overview is in the [README](../README.md).
 
+## 0.3.3.1
+
+A new signing key, kept outside the repository. Installed copies update in place; see [SIGNING.md](SIGNING.md).
+
 ## 0.3.3
 
 Up to three scripts at once, eight new ones, and two touches on Home. Saved profiles load unchanged and sound the same.
