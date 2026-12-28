@@ -71,39 +71,61 @@ object EelParser {
     }
 }
 
-/** A bundled script as shown to the user. Hidden ones are developer demos. */
-data class BuiltinScript(val file: String, val name: String, val blurb: String, val hidden: Boolean = false) {
+/** A bundled script as shown to the user, under [group] in the picker. Hidden ones are developer demos. */
+data class BuiltinScript(val file: String, val name: String, val blurb: String, val hidden: Boolean = false, val group: String = "") {
     val id get() = "builtin:$file"
 }
 
 object EelCatalog {
     private fun show(f: String, n: String, b: String) = BuiltinScript("$f.eel", n, b)
     private fun demo(f: String, n: String) = BuiltinScript("$f.eel", n, "Developer example", true)
+    private fun group(name: String, vararg scripts: BuiltinScript) = scripts.map { it.copy(group = name) }
 
-    val all: List<BuiltinScript> = listOf(
+    /** The picker's groups, in the order shown. */
+    val GROUPS = listOf("Fix", "Space", "Movement", "Colour", "Utility")
+
+    val all: List<BuiltinScript> = group(
+        "Fix",
+        show("deesser", "De-esser", "Softens harsh S sounds and cymbals, only while they stick out."),
+        show("stftDenoise", "Noise reduction", "Reduces steady hiss."),
+        show("timeAdjustment", "Channel delay", "Delays left or right to line them up."),
+        show("stereoPhaseInvert", "Polarity", "Inverts the polarity of either channel."),
+    ) + group(
+        "Space",
         show("depthsurround", "Depth surround", "Adds depth and width with short cross-delays."),
         show("stereowide", "Stereo width", "Widens or narrows the stereo image."),
         show("autoWideness", "Auto width", "Creates width, also for near-mono material."),
         show("stereoFieldManipulator", "Stereo field", "Adjusts centre, sides and balance separately."),
         show("msCentreBoost", "Centre and sides", "Separate level for the centre and the sides."),
         show("stftCentreBoost", "Vocal focus", "Brings the centre of the mix forward."),
-        show("stftCentreCut", "Centre remove", "Takes out the centre, often the lead vocal."),
-        show("viper_dynamicbass_preset", "Dynamic bass presets", "Level-dependent bass tuned by headphone type."),
-        show("viper_dynamicbass", "Dynamic bass (manual)", "Level-dependent bass with every control."),
         show("hadamVerb", "Diffuse reverb", "A dense modulated delay reverb."),
         show("metallic-reverb", "Metallic echo", "A short resonant delay."),
+    ) + group(
+        "Movement",
+        show("rotate8d", "8D rotation", "Circles the whole mix around your head. Best on headphones."),
+        show("tremolo", "Tremolo and auto-pan", "Pulses the volume or sways the sound from side to side."),
         show("delayChorus", "Delay and chorus", "Echoes with optional chorus movement."),
         show("phaseshifter", "Phaser", "A slow sweeping phase effect."),
-        show("pitchDownshift", "Pitch down", "Lowers the pitch of everything."),
+    ) + group(
+        "Colour",
+        show("transient", "Punch", "Sharpens or softens hits, and shortens or lengthens their tails."),
+        show("tape", "Tape", "Warm saturation, a fuller low end, softer highs and a slight waver."),
+        show("vinyl", "Vinyl", "Quiet crackle and rumble, a slight waver and narrower bass."),
+        show("air", "Air", "Adds a little sparkle above the top of the mix."),
+        show("viper_dynamicbass_preset", "Dynamic bass presets", "Level-dependent bass tuned by headphone type."),
+        show("viper_dynamicbass", "Dynamic bass (manual)", "Level-dependent bass with every control."),
         show("lofiDistortionMangler", "Lo-fi", "Crushed, noisy, degraded sound."),
+        show("pitchDownshift", "Pitch down", "Lowers the pitch of everything."),
+    ) + group(
+        "Utility",
+        show("bassMono", "Mono bass", "Puts the low bass in the middle and leaves the rest in stereo."),
+        show("stftCentreCut", "Centre remove", "Takes out the centre, often the lead vocal."),
         show("lowpass", "Low-pass filter", "Keeps only the lows."),
         show("highpass", "High-pass filter", "Removes the lows."),
-        show("stftDenoise", "Noise reduction", "Reduces steady hiss."),
-        show("timeAdjustment", "Channel delay", "Delays left or right to line them up."),
         show("gainControl", "Gain", "A plain level control."),
         show("swapChannels", "Swap channels", "Exchanges or mixes left and right."),
-        show("stereoPhaseInvert", "Polarity", "Inverts the polarity of either channel."),
         show("downmixer", "Mono", "Mixes both channels to mono."),
+    ) + listOf(
         demo("3bandSplitting", "3-band splitting"), demo("8bandSplitting", "8-band splitting"),
         demo("audioGlitchGenerator", "Glitch generator"), demo("autopeakfilter", "Peak-following filter"),
         demo("butterworth3Band", "Butterworth 3 bands"), demo("butterworth8Band", "Butterworth 8 bands"), demo("dc_remove", "DC filter"),
