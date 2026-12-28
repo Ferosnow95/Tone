@@ -2,6 +2,16 @@
 
 How Tone works inside, and what changed in each version. The overview is in the [README](../README.md).
 
+## 0.3.3
+
+Up to three scripts at once, eight new ones, and two touches on Home. Saved profiles load unchanged and sound the same.
+
+- **Script stack.** The Scripts card holds up to three scripts, each with its own switch and parameters. They run in the order shown, and can be moved and removed. Depth surround has its own slot and runs before them. A script that fails or produces bad samples is switched off alone.
+- **Old settings.** A running script becomes the first entry. A script that was picked but not running is kept, switched off. Older versions cannot read the new script settings.
+- **New scripts.** De-esser, Mono bass, Punch, Tape, Vinyl, 8D rotation, Tremolo and auto-pan, Air. The picker is grouped into Fix, Space, Movement, Colour and Utility, with imported ones under My scripts.
+- **Scroll cue.** The folded Home shows "Rooms and effects" above the tabs while there is more below. In short windows only the arrow remains.
+- **Burst.** The hero shape has rounded tips and valleys.
+
 ## 0.3.2.1
 
 Swipe sideways to move between tabs. The page follows the finger; a short flick or a third of the width changes it. Sliders, the dial and the graph keep their own drags. On wide layouts the swipe belongs to the right side.

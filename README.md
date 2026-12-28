@@ -9,7 +9,7 @@
 - **Works with the apps you use.** Music apps such as Spotify run through Tone's own audio engine. Video and games use Android's built-in effects, which keep picture and sound in sync. You can choose per app.
 - **A live graph you can grab.** The spectrum moves behind the curve while you drag points on it. Left and right meters show which side is clipping.
 - **Made for your headphones.** AutoEQ and DDC corrections are remembered per output and switch when it connects.
-- **Over 20 effects.** From a simple bass slider to a 32 band parametric EQ, a multiband compander and LiveProg scripts.
+- **Over 20 effects.** From a simple bass slider to a 32 band parametric EQ, a multiband compander and stacked LiveProg scripts.
 - **Swipe between pages.** Drag sideways anywhere that isn't a slider or the graph.
 - **Compare honestly.** Hold one button to hear the original.
 - **Fits the screen.** Separate layouts for phones, unfolded foldables and landscape handhelds, with gamepad control.
@@ -28,7 +28,7 @@ Start with V-shape, U-shape, Flat or Custom, or switch to **Parametric** for up 
 |---|---|---|
 | **Tone** | EQ curve, bass, loudness, balance, AutoEQ, target curves and tilt, DDC | Exact parametric EQ and DDC filters, virtual bass, volume-aware loudness, hearing match |
 | **Space** | Adjustable reverb, virtualizer, one-tap styles | Studio reverb presets, depth surround, crossfeed, stereo widening, convolver with your own impulse responses |
-| **Dynamics** | Compressor, night mode, dynamic bass, analog warmth, limiter | Multiband compander, vacuum tube, ear safety, 23 LiveProg scripts plus import |
+| **Dynamics** | Compressor, night mode, dynamic bass, analog warmth, limiter | Multiband compander, vacuum tube, ear safety, 31 LiveProg scripts plus import, up to three at once |
 
 On all other apps the parametric EQ and DDC run as a close 30 band curve.
 
@@ -69,13 +69,13 @@ Something not working? **Settings > About and diagnostics** has the event log an
 
 ## Status
 
-0.3.2.1 is the current development version. Its new effects pass the automated and host audio checks and are now being tried on devices. Saved presets, backup and a larger convolver library come next.
+0.3.3 is the current development version. Its new effects pass the automated and host audio checks and are now being tried on devices. Saved presets, backup and a larger convolver library come next.
 
 ## Build
 
 ```
 ./gradlew :app:testDebugUnitTest   # unit tests; also renders the screens to app/build/shots
-./gradlew :app:dist                # signed release at dist/Tone-0.3.2.1.apk
+./gradlew :app:dist                # signed release at dist/Tone-0.3.3.apk
 tools/run_dsp_tests.sh             # builds the native engine for the host and checks it
 ```
 
