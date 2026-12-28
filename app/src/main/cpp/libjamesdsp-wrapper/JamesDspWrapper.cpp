@@ -981,8 +981,10 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setVacuumTube(J
     DECLARE_DSP_B
     if(enable)
     {
-        VacuumTubeSetGain(dsp, level / 100.0f);
-        VacuumTubeEnable(dsp);
+        // enabling resets the gain, so it is set afterwards; the value is in decibels
+        if (!dsp->tubeEnabled)
+            VacuumTubeEnable(dsp);
+        VacuumTubeSetGain(dsp, level);
     }
     else
     {
@@ -1189,4 +1191,14 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *, void *)
 {
     LOGD("JNI_OnLoad called")
     return JNI_VERSION_1_6;
+}
+
+// Whether the script was switched off for giving invalid samples since the last call.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_takeLiveprogInvalid(JNIEnv *env, jobject obj, jlong self)
+{
+    DECLARE_DSP_B
+    const bool invalid = dsp->liveprogInvalid != 0;
+    dsp->liveprogInvalid = 0;
+    return invalid;
 }

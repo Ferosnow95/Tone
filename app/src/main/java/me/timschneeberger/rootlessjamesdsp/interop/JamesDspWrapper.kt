@@ -25,6 +25,21 @@ object JamesDspWrapper {
     external fun loadHrtfBlobs(shortFlac: ByteArray, longFlac: ByteArray): Boolean
     external fun setCrossfeed(self: JamesDspHandle, enable: Boolean, mode: Int, customFcut: Int, customFeed: Int): Boolean
     external fun setStereoEnhancement(self: JamesDspHandle, enable: Boolean, level: Float): Boolean
+    external fun setVdc(self: JamesDspHandle, enable: Boolean, vdcContents: String): Boolean
+    /** [bands] holds seven frequencies followed by seven gains. */
+    external fun setCompander(self: JamesDspHandle, enable: Boolean, timeConstant: Float, granularity: Int, tfResolution: Int, bands: DoubleArray): Boolean
+    external fun setReverb(self: JamesDspHandle, enable: Boolean, preset: Int): Boolean
+    external fun setVacuumTube(self: JamesDspHandle, enable: Boolean, level: Float): Boolean
+    external fun setVirtualBass(self: JamesDspHandle, enable: Boolean, strength: Float, cutoffHz: Float): Boolean
+    external fun setDynamicLoudness(self: JamesDspHandle, enable: Boolean, referenceSpl: Double, strength: Double): Boolean
+    external fun setDynamicLoudnessVolumeAttenuation(self: JamesDspHandle, attenuationDb: Double)
+    external fun setEarSafety(self: JamesDspHandle, enable: Boolean, autoGuard: Boolean, spikeGuard: Boolean, maxSplDb: Double, ceilingDba: Double): Boolean
+    external fun setEarSafetyVolume(self: JamesDspHandle, volumeDb: Double)
+    external fun setEarSafetySpeakerPaused(self: JamesDspHandle, paused: Boolean)
+    external fun getEarSafetyEstimatedDba(self: JamesDspHandle): Float
+    external fun getEarSafetyReductionDb(self: JamesDspHandle): Float
+    external fun setLiveprog(self: JamesDspHandle, enable: Boolean, id: String, script: String): Boolean
+    external fun takeLiveprogInvalid(self: JamesDspHandle): Boolean
 
     /** Looked up by name from native code. */
     interface JamesDspCallbacks {
