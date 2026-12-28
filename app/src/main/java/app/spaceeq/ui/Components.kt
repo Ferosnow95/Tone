@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.sp
 val LocalAccent = compositionLocalOf { Accents.NEUTRAL }
 val LocalOpenSettings = compositionLocalOf<() -> Unit> { {} }
 val LocalOpenPipeline = compositionLocalOf<() -> Unit> { {} }
+/** Goes to the Preamp card in Dynamics. */
+val LocalOpenPreamp = compositionLocalOf<() -> Unit> { {} }
 
 @Composable
 fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {

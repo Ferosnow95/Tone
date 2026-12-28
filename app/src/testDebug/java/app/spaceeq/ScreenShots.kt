@@ -714,4 +714,28 @@ class ScreenShots {
     })
 
     @Test @Config(sdk = [37], qualifiers = "w390dp-h844dp-xxhdpi") fun burstLarge() = shot("home-burst-large", 0, ui = UiSettings(hero = 3))
+
+    // ---- preamp ----
+    private fun over(db: Float) { CaptureController.meters.value = CaptureController.meters.value!!.copy(excessDb = db) }
+    private fun lower(label: String = "Lower preamp") {
+        over(3f); shadowOf(Looper.getMainLooper()).idle(); rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText(label).performClick(); over(0f); shadowOf(Looper.getMainLooper()).idle(); rule.mainClock.advanceTimeBy(500)
+    }
+    private val cut get() = Engine.profile.value.capture
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun preampNotice() = shot("preamp-notice", 2, then = { lower(if (exists("Preamp ↓")) "Preamp ↓" else "Lower preamp") }, check = {
+        assertTrue(cut.trimOn); assertTrue("${cut.trimDb}", cut.trimDb <= -3f)
+        assertTrue(exists("Undo"))
+    })
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun preampAfterwards() = shot("preamp-after", 2, then = { lower(if (exists("Preamp ↓")) "Preamp ↓" else "Lower preamp"); rule.mainClock.advanceTimeBy(9000) }, check = {
+        assertTrue(!exists("Undo")); assertTrue(exists("Preamp −3.1 dB"))
+    })
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun preampOpensItsCard() = shot("preamp-card", 2, then = {
+        lower(if (exists("Preamp ↓")) "Preamp ↓" else "Lower preamp"); rule.mainClock.advanceTimeBy(9000)
+        rule.onNodeWithText("Preamp −3.1 dB").performClick()
+    }, check = { assertTrue(exists("Lowered to −3.1 dB")) })
+    @Test @Config(sdk = [37], qualifiers = UNFOLDED) fun preampNoticeUnfolded() = shot("preamp-notice-unfolded", 4, then = { lower() }, check = {
+        assertTrue(exists("Undo")); assertTrue(exists("Lowered to −3.1 dB"))
+    })
+    @Test @Config(sdk = [37], qualifiers = "w760dp-h427dp-land-xxhdpi") fun preampNoticeHandheld() = shot("preamp-notice-760x427", 4, then = { lower(if (exists("Preamp ↓")) "Preamp ↓" else "Lower preamp") }, check = { assertTrue(exists("Undo")) })
 }

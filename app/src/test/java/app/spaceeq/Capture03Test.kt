@@ -74,7 +74,7 @@ class Capture03Test {
     }
 
     @Test fun captureEffectsNeedTheirSwitchAndTrimLowersBothChannels() {
-        val fx = CaptureFx(crossfeedMode = 3, widen = 70, convolverFile = "builtin:Church.flac", trimDb = -2.5f)
+        val fx = CaptureFx(crossfeedMode = 3, widen = 70, convolverFile = "builtin:Church.flac", trimDb = -2.5f, trimOn = true)
         val off = plan(Profile(tone = flat, switches = quiet, capture = fx))
         assertNull(off.crossfeedMode); assertNull(off.widen); assertNull(off.convolverFile)
         val on = plan(Profile(tone = flat, switches = quiet.copy(crossfeed = true, widen = true, convolver = true), capture = fx))

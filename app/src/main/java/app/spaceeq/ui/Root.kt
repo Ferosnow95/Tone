@@ -58,6 +58,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -218,7 +220,14 @@ private fun Screens(tab: Int, onTab: (Int) -> Unit, chip: String, covered: Boole
             val still = Engine.ui.collectAsState().value.reduceMotion
             val pages: @Composable (@Composable (Int) -> Unit) -> Unit = { page -> SwipePages(shown, Nav.order(twoPane), onTab, !covered, still, page) }
 
-            CompositionLocalProvider(LocalDockExtra provides extra, LocalLayout provides layout) {
+            val scope = rememberCoroutineScope()
+            val openPreamp: () -> Unit = {
+                Engine.setUi { it.copy(cards = it.cards + ("preamp" to true)) }
+                onTab(Nav.DYNAMICS)
+                scope.launch { scrolls[Nav.DYNAMICS].scrollTo(0) }
+            }
+
+            CompositionLocalProvider(LocalDockExtra provides extra, LocalLayout provides layout, LocalOpenPreamp provides openPreamp) {
                 if (compact) Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                     NavRail(shown, onTab, home, navFocus)
                     CompactPane(chip, Modifier.weight(.52f).fillMaxHeight())

@@ -53,6 +53,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import app.spaceeq.core.CaptureFx
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.runtime.mutableLongStateOf
+import android.os.SystemClock
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -202,7 +207,7 @@ private fun LiveGraph(modifier: Modifier, comparing: Boolean) {
         CurveModel.build(EffectPlan.build(profile, DeviceCaps.current(), route.cls, route.kind, auto?.profile, ddc))
     }
     // the capture engine also applies the preamp trim
-    val trim = if (capture) profile.capture.trimDb else 0f
+    val trim = if (capture) profile.capture.trim else 0f
     val live = enabled && !comparing
     val total = remember(data, live, trim) { if (live) FloatArray(Grid.N) { data.total[it] + trim } else FloatArray(Grid.N) }
     val editable = live && profile.isEffective(Toggle.EQ)
@@ -592,7 +597,9 @@ private fun DrawScope.drawSpectrum(s: SpectrumFeed, ui: UiSettings, paths: Graph
     }
 }
 
-/** Frequency and gain of the selected point, Lower preamp when over, and the compare button. */
+private const val NOTICE_MS = 8000L
+
+/** Frequency and gain of the selected point, Lower preamp when over (then what it did, with Undo), and the compare button. */
 @Composable
 private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boolean, comparing: Boolean, oneLine: Boolean, onCompare: (Boolean) -> Unit) {
     val a = LocalAccent.current
@@ -609,8 +616,24 @@ private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boole
     }
     val idleText = if (para && profile.fx.parametric.bands.isEmpty()) "Long-press to add" else "Drag a point"
 
+    // what "Lower preamp" just did, with a way back; afterwards the level stays readable here while it is on
+    var before by remember { mutableStateOf<CaptureFx?>(null) }
+    var loweredAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(loweredAt) { if (before != null) { delay(NOTICE_MS); before = null } }
+    val pre = if (meters != null) profile.capture.trim else 0f
+    val notice = before != null && pre < 0f
+    val openPreamp = LocalOpenPreamp.current
+    val preamp: @Composable (Modifier) -> Unit = { m ->
+        Box(m.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = "Open Preamp", onClick = openPreamp), contentAlignment = Alignment.CenterStart) {
+            Text("Preamp ${Fmt.db1(pre)}", color = a.primary, fontSize = if (oneLine) 13.sp else 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+        }
+    }
     val text: @Composable (Modifier) -> Unit = { m ->
-        if (picked != null) Row(m, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (notice) Text(
+            if (oneLine) "Preamp now\n${Fmt.db1(pre)}" else "Preamp lowered to ${Fmt.db1(pre)}", color = a.primary, fontSize = if (oneLine) 13.sp else 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
+            modifier = m.semantics { liveRegion = LiveRegionMode.Polite },
+        ) else if (picked == null && pre < 0f && enabled && !comparing) preamp(m)
+        else if (picked != null) Row(m, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(picked.first, color = a.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             Text(picked.second, color = a.muted, fontSize = 14.sp, maxLines = 1)
         } else Text(
@@ -622,11 +645,26 @@ private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boole
         if (excess > 0f) Box(
             m.heightIn(min = if (oneLine) 48.dp else 44.dp).clip(RoundedCornerShape(22.dp)).background(a.hot)
                 .clickable(role = Role.Button) {
-                    Engine.updateProfile { p -> p.copy(capture = p.capture.copy(trimDb = (p.capture.trimDb - excess - .1f).coerceAtLeast(-30f))) }
+                    if (before == null) before = profile.capture
+                    loweredAt = SystemClock.uptimeMillis()
+                    Engine.updateProfile { p -> p.copy(capture = p.capture.lowered(excess)) }
                     CaptureController.resetMeters()
                 }.padding(horizontal = 8.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) { Text(if (short) "Preamp ↓" else "Lower preamp", color = a.onHot, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1) }
+        else if (notice) Box(
+            m.heightIn(min = if (oneLine) 48.dp else 44.dp).clip(RoundedCornerShape(22.dp)).background(a.surfaceHigh)
+                .clickable(role = Role.Button, onClickLabel = "Undo lowering the preamp") {
+                    // it takes the place of the button just pressed, so a double tap must not undo at once
+                    val old = before
+                    if (old != null && SystemClock.uptimeMillis() - loweredAt > 600) {
+                        Engine.updateProfile { p -> p.copy(capture = p.capture.copy(trimDb = old.trimDb, trimOn = old.trimOn)) }
+                        CaptureController.resetMeters()
+                        before = null
+                    }
+                }.padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) { Text("Undo", color = a.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
         ComparePill(comparing, onCompare, if (short) "Original" else "Hold: original", if (oneLine) m.heightIn(min = 48.dp) else m)
     }
     val settings = LocalOpenSettings.current
@@ -640,19 +678,22 @@ private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boole
         val font = LocalDensity.current.fontScale
         val room = maxWidth
         if (oneLine) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (picked != null) Column(Modifier.weight(1f)) {
+            if (picked != null && !notice) Column(Modifier.weight(1f)) {
                 Text(picked.first, color = a.text, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(picked.second, color = a.muted, fontSize = 13.sp, lineHeight = 16.sp, maxLines = 1)
             } else text(Modifier.weight(1f))
             // the settings shortcut gives way first where the row is narrow
             val shortcut = room >= 270.dp * font
-            val tight = (if (excess > 0f) 340.dp else 220.dp) + (if (shortcut) 44.dp else 0.dp)
+            val tight = (if (excess > 0f) 340.dp else if (notice) 290.dp else 220.dp) + (if (shortcut) 44.dp else 0.dp)
             buttons(Modifier, room < tight * font)
             if (shortcut) look()
         } else if (maxWidth >= 400.dp * font) Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            text(Modifier.weight(1f)); buttons(Modifier, false); look()
+            text(Modifier.weight(1f))
+            if (picked != null && pre < 0f && !notice && room >= 520.dp * font) preamp(Modifier)
+            buttons(Modifier, false); look()
         } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            text(Modifier)
+            if (picked != null && pre < 0f && !notice) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { text(Modifier.weight(1f)); preamp(Modifier) }
+            else text(Modifier)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { buttons(Modifier.weight(1f), room < 320.dp * font); look() }
         }
     }

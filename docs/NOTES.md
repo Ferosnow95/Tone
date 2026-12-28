@@ -2,6 +2,10 @@
 
 How Tone works inside, and what changed in each version. The overview is in the [README](../README.md).
 
+## 0.3.3.2
+
+The preamp has its own card and switch at the top of Dynamics. "Lower preamp" turns it on, says how far it went and offers Undo; while it is on, the level shows under the graph and opens the card. Before, it changed a slider inside the limiter card without a word. Saved cuts stay active.
+
 ## 0.3.3.1
 
 A new signing key, kept outside the repository. Versions up to 0.3.3 have to be uninstalled first, which clears their settings; see [SIGNING.md](SIGNING.md).

@@ -72,13 +72,13 @@ Something not working? **Settings > About and diagnostics** has the event log an
 
 ## Status
 
-0.3.3.1 is the current development version. Its new effects pass the automated and host audio checks and are now being tried on devices. Saved presets, backup and a larger convolver library come next.
+0.3.3.2 is the current development version. Its new effects pass the automated and host audio checks and are now being tried on devices. Saved presets, backup and a larger convolver library come next.
 
 ## Build
 
 ```
 ./gradlew :app:testDebugUnitTest   # unit tests; also renders the screens to app/build/shots
-./gradlew :app:dist                # signed release at dist/Tone-0.3.3.1.apk
+./gradlew :app:dist                # signed release at dist/Tone-0.3.3.2.apk
 tools/run_dsp_tests.sh             # builds the native engine for the host and checks it
 ```
 

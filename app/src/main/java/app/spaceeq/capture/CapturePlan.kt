@@ -48,7 +48,7 @@ data class CapturePlan(
             )
             val sw = p.switches
             return CapturePlan(
-                eq, plan.inputGainsDb[0] + p.capture.trimDb, plan.inputGainsDb[1] + p.capture.trimDb, post,
+                eq, plan.inputGainsDb[0] + p.capture.trim, plan.inputGainsDb[1] + p.capture.trim, post,
                 if (plan.limiter) lim.thresholdDb else OPEN_THRESHOLD_DB, if (plan.limiter) lim.releaseMs else OPEN_RELEASE_MS, plan.limiter,
                 p.capture.crossfeedMode.takeIf { sw.crossfeedOn },
                 p.capture.widen.takeIf { sw.widenOn && it > 0 },

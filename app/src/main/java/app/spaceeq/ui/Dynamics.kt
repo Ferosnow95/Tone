@@ -30,7 +30,7 @@ fun DynamicsScreen(chip: String?, scroll: ScrollState = rememberScrollState(), h
     val profile by Engine.profile.collectAsState()
     val t = profile.tone
     val sw = profile.switches
-    val trim = profile.capture.trimDb
+    val pre = profile.capture
     fun setTone(f: (ToneConfig) -> ToneConfig) = Engine.updateProfile { p -> p.copy(tone = f(p.tone)) }
     fun line(text: String) = if (sw.tone) text else HELD
 
@@ -42,6 +42,11 @@ fun DynamicsScreen(chip: String?, scroll: ScrollState = rememberScrollState(), h
             FailureLine(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
         } else Spacer(Modifier.height(topGap()))
         Panes(left = {
+            EffectCard("preamp", "Preamp", (if (pre.trim < 0f) "Lowered to ${Fmt.db1(pre.trim)}" else "Off") + if (capture) "" else " · only for apps on capture",
+                pre.trimOn, { on -> Engine.updateProfile { it.copy(capture = it.capture.copy(trimOn = on)) } }, dimmed = !pre.trimOn || !capture, idle = pre.trimDb == 0f) {
+                LabeledSlider("Level", pre.trimDb, Fmt.db1(pre.trimDb), { v -> Engine.updateProfile { it.copy(capture = it.capture.withTrim((v * 2).roundToInt() / 2f)) } }, range = -30f..0f)
+                Text("Turns the sound down before the effects, so that boosts do not clip. \u201cLower preamp\u201d under the graph sets this for you.", color = a.muted, fontSize = 13.sp)
+            }
             EffectCard("comp", "Compressor", line(listOfNotNull(if (t.dynamics == 0) null else "${t.dynamics}% compression", if (t.night) "night mode" else null).joinToString(", ").ifEmpty { "Off" }.replaceFirstChar { it.uppercase() }),
                 sw.comp, { Engine.setToggle(Toggle.COMP, it) }, dimmed = !sw.compOn, idle = t.dynamics == 0 && !t.night) {
                 LabeledSlider("Compression", t.dynamics / 100f, if (t.dynamics == 0) "Off" else "${t.dynamics}%", { v -> setTone { it.copy(dynamics = (v * 100).roundToInt()) } })
@@ -55,11 +60,9 @@ fun DynamicsScreen(chip: String?, scroll: ScrollState = rememberScrollState(), h
                 if (profile.fx.compander.on && profile.fx.compander.gains.any { it != 0f }) Hint("The multiband compander is also on; together they can sound flat.")
             }
             if (capture) CompanderCard(true)
-            EffectCard("limiter", "Limiter and preamp", line((if (t.limiter) "Limiter on" else "Limiter off") + " · trim ${Fmt.db1(trim)}"),
+            EffectCard("limiter", "Limiter", line(if (t.limiter) "On" else "Off"),
                 t.limiter, { Engine.setToggle(Toggle.LIMITER, it) }, dimmed = !sw.tone || !t.limiter) {
                 Text("The limiter stops boosted curves from clipping.", color = a.muted, fontSize = 13.sp)
-                LabeledSlider("Preamp trim", trim, Fmt.db1(trim), { v -> Engine.updateProfile { it.copy(capture = it.capture.copy(trimDb = (v * 2).roundToInt() / 2f)) } }, range = -30f..0f)
-                Text("Extra preamp cut, used by the capture engine.", color = a.muted, fontSize = 12.sp)
             }
             if (capture) TubeCard(true)
         }, right = {

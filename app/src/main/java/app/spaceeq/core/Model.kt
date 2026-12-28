@@ -277,9 +277,19 @@ data class CaptureFx(
     val widen: Int = 60,
     /** "builtin:name" or "user:name"; empty when none is chosen. */
     val convolverFile: String = "",
-    /** Extra preamp cut from the meters' "Lower preamp", 0 or negative dB. */
+    /** The preamp cut, set by hand or by the meters' "Lower preamp": 0 or negative dB. */
     val trimDb: Float = 0f,
-)
+    val trimOn: Boolean = false,
+) {
+    /** The cut that is heard. */
+    val trim: Float get() = if (trimOn) trimDb else 0f
+
+    /** Turns the preamp on and down by [excessDb], from what is heard now. */
+    fun lowered(excessDb: Float): CaptureFx = copy(trimDb = (trim - excessDb - .1f).coerceIn(-30f, 0f), trimOn = true)
+
+    /** The slider: moving it below 0 also turns the preamp on. */
+    fun withTrim(db: Float): CaptureFx = copy(trimDb = db.coerceIn(-30f, 0f), trimOn = trimOn || db < 0f)
+}
 
 data class Profile(val space: SpaceConfig = SpaceConfig(), val tone: ToneConfig = ToneConfig(), val switches: Switches = Switches(), val style: String? = null, val capture: CaptureFx = CaptureFx(), val fx: EffectsConfig = EffectsConfig()) {
     val styleLabel get() = EFFECT_STYLES.firstOrNull { it.id == style }?.label
@@ -380,7 +390,7 @@ object ProfileJson {
             .put("switches", JSONObject().put("space", p.switches.space).put("tone", p.switches.tone).put("reverb", p.switches.reverb).put("virtualizer", p.switches.virtualizer).put("eq", p.switches.eq).put("bass", p.switches.bass).put("loudness", p.switches.loudness)
                 .put("autoeq", p.switches.autoeq).put("ddc", p.switches.ddc).put("comp", p.switches.comp).put("dynBass", p.switches.dynBass).put("warmth", p.switches.warmth)
                 .put("crossfeed", p.switches.crossfeed).put("widen", p.switches.widen).put("convolver", p.switches.convolver))
-            .put("capture", JSONObject().put("crossfeedMode", p.capture.crossfeedMode).put("widen", p.capture.widen).put("convolverFile", p.capture.convolverFile).put("trimDb", p.capture.trimDb.toDouble()))
+            .put("capture", JSONObject().put("crossfeedMode", p.capture.crossfeedMode).put("widen", p.capture.widen).put("convolverFile", p.capture.convolverFile).put("trimDb", p.capture.trimDb.toDouble()).put("trimOn", p.capture.trimOn))
     }
 
     inline fun <reified E : Enum<E>> enumOr(name: String?, d: E): E = enumValues<E>().firstOrNull { it.name == name } ?: d
@@ -406,8 +416,11 @@ object ProfileJson {
                 j.optBoolean("crossfeed", false), j.optBoolean("widen", false), j.optBoolean("convolver", false))
         } ?: Switches()
         val fx = o.optJSONObject("capture")?.let { j ->
+            val trimDb = j.optDouble("trimDb", 0.0).toFloat().coerceIn(-30f, 0f)
             CaptureFx(j.optInt("crossfeedMode", 0).coerceIn(0, CROSSFEED_MODES.size - 1), j.optInt("widen", 60).coerceIn(0, 100),
-                j.optString("convolverFile", ""), j.optDouble("trimDb", 0.0).toFloat().coerceIn(-30f, 0f))
+                j.optString("convolverFile", ""), trimDb,
+                // before 0.3.3.2 there was no switch and any cut was active
+                j.optBoolean("trimOn", trimDb < 0f))
         } ?: CaptureFx()
         return Profile(space, tone, sw, if (o.isNull("style")) null else o.optString("style").takeIf { s -> EFFECT_STYLES.any { it.id == s } }, fx, FxJson.fromJson(o.optJSONObject("fx")))
     }
