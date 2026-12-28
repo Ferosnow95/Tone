@@ -281,7 +281,7 @@ data class CaptureFx(
     val trimDb: Float = 0f,
 )
 
-data class Profile(val space: SpaceConfig = SpaceConfig(), val tone: ToneConfig = ToneConfig(), val switches: Switches = Switches(), val style: String? = null, val capture: CaptureFx = CaptureFx()) {
+data class Profile(val space: SpaceConfig = SpaceConfig(), val tone: ToneConfig = ToneConfig(), val switches: Switches = Switches(), val style: String? = null, val capture: CaptureFx = CaptureFx(), val fx: EffectsConfig = EffectsConfig()) {
     val styleLabel get() = EFFECT_STYLES.firstOrNull { it.id == style }?.label
     fun isOn(t: Toggle): Boolean = when (t) {
         Toggle.SPACE -> switches.space; Toggle.TONE -> switches.tone; Toggle.REVERB -> switches.reverb; Toggle.VIRTUALIZER -> switches.virtualizer
@@ -344,7 +344,8 @@ data class EffectPlan(
             val post = Biquad.toGrid(Layers.warmth(warm)).let { g -> FloatArray(Grid.N) { g[it].coerceIn(lo, hi) } }
 
             val autoOn = autoEq != null && cls == DeviceClass.HEADPHONES && sw.autoEqOn
-            val layersOn = autoOn || ((ddc ?: t.ddc) != null && sw.ddcOn) || (sw.tone && (t.target != TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f))
+            val paraOn = sw.tone && p.fx.parametric.on && b.parametric.any { it != 0f }
+            val layersOn = autoOn || paraOn || ((ddc ?: t.ddc) != null && sw.ddcOn) || (sw.tone && (t.target != TargetCurve.OFF || t.bassTilt != 0f || t.trebleTilt != 0f))
             val eqStage = sw.eqOn || (sw.bassOn && t.bass > 0) || layersOn
             val bal = if (sw.tone) Balance.gains(t.balance) else floatArrayOf(0f, 0f)
             val inGains = floatArrayOf(b.preampDb + bal[0], b.preampDb + bal[1])
@@ -373,8 +374,9 @@ object ProfileJson {
             .put("bass", t.bass).put("loudness", t.loudness).put("limiter", t.limiter)
             .put("bassFreq", t.bassFreq).put("target", t.target.name).put("bassTilt", t.bassTilt.toDouble()).put("trebleTilt", t.trebleTilt.toDouble())
             .put("balance", t.balance).put("warmth", t.warmth).put("dynBass", t.dynBass).put("dynamics", t.dynamics).put("night", t.night)
-            .put("ddc", t.ddc?.let { d -> JSONObject().put("name", d.name).put("sr", d.sampleRate).put("sections", d.sections).put("gains", JSONArray(d.gains.map { it.toDouble() })) } ?: JSONObject.NULL)
+            .put("ddc", t.ddc?.let { d -> JSONObject().put("name", d.name).put("sr", d.sampleRate).put("sections", d.sections).put("gains", JSONArray(d.gains.map { it.toDouble() })).put("text", d.text) } ?: JSONObject.NULL)
             .put("style", p.style ?: JSONObject.NULL)
+            .put("fx", FxJson.toJson(p.fx))
             .put("switches", JSONObject().put("space", p.switches.space).put("tone", p.switches.tone).put("reverb", p.switches.reverb).put("virtualizer", p.switches.virtualizer).put("eq", p.switches.eq).put("bass", p.switches.bass).put("loudness", p.switches.loudness)
                 .put("autoeq", p.switches.autoeq).put("ddc", p.switches.ddc).put("comp", p.switches.comp).put("dynBass", p.switches.dynBass).put("warmth", p.switches.warmth)
                 .put("crossfeed", p.switches.crossfeed).put("widen", p.switches.widen).put("convolver", p.switches.convolver))
@@ -407,14 +409,14 @@ object ProfileJson {
             CaptureFx(j.optInt("crossfeedMode", 0).coerceIn(0, CROSSFEED_MODES.size - 1), j.optInt("widen", 60).coerceIn(0, 100),
                 j.optString("convolverFile", ""), j.optDouble("trimDb", 0.0).toFloat().coerceIn(-30f, 0f))
         } ?: CaptureFx()
-        return Profile(space, tone, sw, if (o.isNull("style")) null else o.optString("style").takeIf { s -> EFFECT_STYLES.any { it.id == s } }, fx)
+        return Profile(space, tone, sw, if (o.isNull("style")) null else o.optString("style").takeIf { s -> EFFECT_STYLES.any { it.id == s } }, fx, FxJson.fromJson(o.optJSONObject("fx")))
     }
 
     fun ddcFromJson(o: JSONObject?): DdcData? {
         if (o == null) return null
         val a = o.optJSONArray("gains") ?: return null
         if (a.length() != Grid.N) return null
-        return DdcData(o.optString("name", "DDC"), o.optInt("sr", 48000), o.optInt("sections", 0), List(a.length()) { a.optDouble(it).toFloat() })
+        return DdcData(o.optString("name", "DDC"), o.optInt("sr", 48000), o.optInt("sections", 0), List(a.length()) { a.optDouble(it).toFloat() }, o.optString("text", ""))
     }
 
     fun autoEq(p: AutoEqProfile): JSONObject = JSONObject().put("name", p.name).put("source", p.source).put("path", p.path).put("preamp", p.preampDb.toDouble()).put("edited", p.edited)

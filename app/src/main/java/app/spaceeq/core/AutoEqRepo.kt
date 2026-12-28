@@ -94,7 +94,7 @@ data class DdcAssign(val key: String, val deviceName: String, val data: DdcData)
 object DdcStore {
     fun toJson(m: Map<String, DdcAssign>): String {
         val o = JSONObject()
-        for ((k, a) in m) o.put(k, JSONObject().put("device", a.deviceName).put("ddc", JSONObject().put("name", a.data.name).put("sr", a.data.sampleRate).put("sections", a.data.sections).put("gains", org.json.JSONArray(a.data.gains.map { it.toDouble() }))))
+        for ((k, a) in m) o.put(k, JSONObject().put("device", a.deviceName).put("ddc", JSONObject().put("name", a.data.name).put("sr", a.data.sampleRate).put("sections", a.data.sections).put("gains", org.json.JSONArray(a.data.gains.map { it.toDouble() })).put("text", a.data.text)))
         return o.toString()
     }
     fun fromJson(s: String?): Map<String, DdcAssign> {

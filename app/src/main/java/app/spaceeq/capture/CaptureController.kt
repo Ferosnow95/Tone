@@ -5,13 +5,22 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import app.spaceeq.MainActivity
 import app.spaceeq.R
 import app.spaceeq.core.AppPolicy
+import app.spaceeq.core.DeviceClass
+import app.spaceeq.core.FxRepo
+import app.spaceeq.core.FxStatus
+import app.spaceeq.core.SafetyMode
 import app.spaceeq.core.Engine
 import app.spaceeq.core.EngineKind
 import app.spaceeq.core.ReassertLog
@@ -59,6 +68,8 @@ object CaptureController {
     private const val QUIET_MS = 3000L
     private const val ALERT_CHANNEL = "tone_alerts"
     private const val ALERT_ID = 2
+    private const val DOSE_ID = 3
+    private var doseAt = 0L
 
     val state = MutableStateFlow(CaptureState())
     val meters = MutableStateFlow<MeterSnapshot?>(null)
@@ -99,11 +110,13 @@ object CaptureController {
     fun start(ctx: Context) {
         if (loop?.isActive == true) return
         app = ctx.applicationContext
+        FxRepo.init(app)
+        runCatching { app.contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver) }
         val s = CoroutineScope(SupervisorJob() + dispatcher)
         scope = s
         s.launch {
             merge(Engine.enabled.map { }, Engine.appOverrides.map { }, Engine.profile.map { }, Engine.autoEq.map { }, Engine.ddc.map { },
-                Engine.route.map { }, Engine.playingUids.map { }, Shell.state.map { }).collect { wake.trySend(Unit) }
+                Engine.route.map { }, Engine.playingUids.map { }, Shell.state.map { }, FxRepo.changes.map { }).collect { wake.trySend(Unit) }
         }
         if (Build.VERSION.SDK_INT >= 31) runCatching { am().addOnModeChangedListener(app.mainExecutor, modeListener) }
         loop = s.launch {
@@ -125,6 +138,7 @@ object CaptureController {
     fun shutdown() {
         val s = scope ?: return
         scope = null
+        runCatching { app.contentResolver.unregisterContentObserver(volumeObserver) }
         if (Build.VERSION.SDK_INT >= 31) runCatching { am().removeOnModeChangedListener(modeListener) }
         runCatching {
             runBlocking {
@@ -141,6 +155,12 @@ object CaptureController {
         }
         s.cancel()
         loop = null
+    }
+
+    private val volumeObserver by lazy {
+        object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { wake.trySend(Unit) }
+        }
     }
 
     private val modeListener by lazy { AudioManager.OnModeChangedListener { wake.trySend(Unit) } }
@@ -186,6 +206,7 @@ object CaptureController {
         val call = am().mode != AudioManager.MODE_NORMAL
 
         val e = engine
+        e?.checkOutput()
         if (e != null) {
             val active = uids.filter { it in playing }
             val verdict = CaptureRules.verdict(CaptureRules.Run(now, e.startedAt, e.lastBlockAt, e.lastSignalAt, Engine.playingSeenAt,
@@ -267,6 +288,9 @@ object CaptureController {
         e.close()
         chain?.release(); chain = null
         val seconds = (SystemClock.uptimeMillis() - e.startedAt) / 1000.0
+        FxRepo.saveDose()
+        FxStatus.clear()
+        doseAt = 0
         val stats = String.format(Locale.US, "ran %.1f s, underruns %d, missed blocks %d, max limiter reduction %.1f dB",
             seconds, e.underruns, e.missedBlocks, abs(e.maxReductionDb))
         Engine.captureLive = false; Engine.captureSession = null
@@ -275,7 +299,43 @@ object CaptureController {
         Engine.requestPoll()
     }
 
-    private fun currentPlan(): CapturePlan = CapturePlan.build(Engine.profile.value, Engine.plan())
+    private fun currentPlan(): CapturePlan {
+        val p = Engine.profile.value
+        val r = Engine.route.value
+        val env = FxEnv(
+            autoEq = Engine.autoEq.value?.profile, ddc = Engine.ddc.value, hearing = FxRepo.hearingFor(r.key),
+            script = p.fx.liveProg.takeIf { it.on }?.let { FxRepo.scriptText(it.script) }, speaker = r.cls == DeviceClass.SPEAKER,
+        )
+        return CapturePlan.build(p, Engine.plan(), env)
+    }
+
+    /** Volume for the effects that depend on it, and the listening log. */
+    private fun volumeAndDose(e: CaptureEngine, p: CapturePlan, now: Long) {
+        if (p.fx.loudness == null && p.fx.safety == null) { doseAt = 0; return }
+        val a = am()
+        val max = a.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = a.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        val device = when (Engine.route.value.kind) {
+            "Bluetooth" -> AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+            "Wired" -> AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+            else -> AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        }
+        val db = runCatching { a.getStreamVolumeDb(AudioManager.STREAM_MUSIC, cur, device) }.getOrDefault(Float.NaN)
+        val (loud, safe) = VolumeMath.attenuation(cur, max, db)
+        e.setVolume(loud, safe)
+
+        val safety = p.fx.safety ?: run { doseAt = 0; return }
+        if (doseAt == 0L) { doseAt = now; return }
+        val dt = (now - doseAt) / 1000.0
+        if (dt < 1.0) return
+        doseAt = now
+        val (dba, reduction) = e.safetyLevel()
+        val heard = !safety.paused && now - e.lastSignalAt < 1000
+        val snap = FxRepo.record(if (heard) dt else 0.0, dba, reduction)
+        if (Engine.profile.value.fx.earSafety.mode != SafetyMode.MONITOR) FxRepo.reminder(snap)?.let { remind(it) }
+    }
+
+    private fun remind(percent: Int) = notify(DOSE_ID, "Listening reminder", "About $percent % of the weekly sound allowance used (estimate).")
 
     /** Parameters, output-session effects and meters while capture runs. */
     private suspend fun run(e: CaptureEngine, now: Long) {
@@ -283,6 +343,7 @@ object CaptureController {
         val changed = next.copy(session = null) != plan?.copy(session = null, nativeReverb = null)
         if (changed) e.apply(next.copy(nativeReverb = applied))
         e.compare = compare
+        volumeAndDose(e, next, now)
 
         val wanted = next.session
         if (wanted == null) { chain?.release(); chain = null }
@@ -335,16 +396,18 @@ object CaptureController {
         state.value = CaptureState(engine != null, names, engine?.convolverError)
     }
 
-    private fun alert() {
+    private fun alert() = notify(ALERT_ID, "Shizuku needs restarting", "Capture is paused and apps use system effects until Shizuku runs again.")
+
+    private fun notify(id: Int, title: String, text: String) {
         val nm = app.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(ALERT_CHANNEL, "Tone alerts", NotificationManager.IMPORTANCE_DEFAULT))
         val n = NotificationCompat.Builder(app, ALERT_CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat).setContentTitle("Shizuku needs restarting")
-            .setContentText("Capture is paused and apps use system effects until Shizuku runs again.")
+            .setSmallIcon(R.drawable.ic_stat).setContentTitle(title)
+            .setContentText(text)
             .setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(app, 0, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .build()
-        runCatching { nm.notify(ALERT_ID, n) }
+        runCatching { nm.notify(id, n) }
     }
 
     /** Snapshot for the diagnostics zip. */
@@ -365,6 +428,10 @@ object CaptureController {
             o.put("plan", JSONObject().put("graphicEq", p.graphicEq ?: JSONObject.NULL).put("gainLeftDb", p.gainLeftDb.toDouble()).put("gainRightDb", p.gainRightDb.toDouble())
                 .put("postGainDb", p.postGainDb.toDouble()).put("limiterThresholdDb", p.limiterThresholdDb.toDouble()).put("limiterReleaseMs", p.limiterReleaseMs.toDouble()).put("truePeak", p.truePeak)
                 .put("crossfeedMode", p.crossfeedMode ?: JSONObject.NULL).put("widen", p.widen ?: JSONObject.NULL).put("convolver", p.convolverFile ?: JSONObject.NULL)
+                .put("fx", "filters=${p.fx.left.size}/${p.fx.right.size} ddc=${p.fx.ddc != null} compander=${p.fx.compander != null} tube=${p.fx.tube} " +
+                    "virtualBass=${p.fx.virtualBass != null} loudness=${p.fx.loudness != null} hearing=${p.fx.hearing} earSafety=${p.fx.safety != null} " +
+                    "liveProg=${p.fx.liveProg?.id} reverbPreset=${p.fx.reverbPreset} irMode=${p.fx.irMode} irNormalise=${p.fx.irNormalise}")
+                .put("fxStatus", JSONObject(FxStatus.flow.value.entries.associate { it.key.name to it.value.toString() } as Map<*, *>))
                 .put("sessionEffects", p.session?.let { s -> "reverb=${s.reverb != null} virtualizer=${s.virt != null} dynamics=${s.mbc.on}" } ?: "none"))
             chain?.let { o.put("sessionChain", it.describe()) }
             o

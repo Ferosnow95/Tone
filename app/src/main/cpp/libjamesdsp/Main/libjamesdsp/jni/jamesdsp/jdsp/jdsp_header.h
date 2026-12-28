@@ -685,6 +685,8 @@ typedef struct dspsys
 	pthread_mutex_t m_in_processing;
 	// Largest absolute level per channel entering the output limiter (after post gain) since last read
 	float preLimPeakL, preLimPeakR;
+	// Set when the Liveprog script gave a sample that is not finite or absurdly large; it is then switched off
+	int liveprogInvalid;
 	// Random number and related
 	uint64_t rndstate[2];
 } JamesDSPLib;

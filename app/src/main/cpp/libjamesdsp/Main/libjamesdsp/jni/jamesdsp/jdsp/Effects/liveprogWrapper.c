@@ -190,16 +190,20 @@ void LiveProgProcess(JamesDSPLib *jdsp, size_t n)
 			*eel->input1 = jdsp->tmpBuffer[0][i];
 			*eel->input2 = jdsp->tmpBuffer[1][i];
 				NSEEL_code_execute(eel->codehandleProcess);
-			    // Prevent broken scripts (returning NaN or inf) causing permanent audio loss
-			    if(isinf((float)*eel->input1) || isnan((float)*eel->input1))
+			// A script giving NaN, inf or an absurd level is switched off at once: the sample is silenced, the rest of
+			// the block passes unprocessed and nothing downstream keeps the value in its history.
+			const float y1 = (float)*eel->input1;
+			const float y2 = (float)*eel->input2;
+			if (!(fabsf(y1) <= 1000.0f) || !(fabsf(y2) <= 1000.0f))
+			{
 				jdsp->tmpBuffer[0][i] = 0;
-			    else
-				jdsp->tmpBuffer[0][i] = (float)*eel->input1;
-		
-			    if(isinf((float)*eel->input2) || isnan((float)*eel->input2))
 				jdsp->tmpBuffer[1][i] = 0;
-			    else
-				jdsp->tmpBuffer[1][i] = (float)*eel->input2;
+				jdsp->liveprogEnabled = 0;
+				jdsp->liveprogInvalid = 1;
+				break;
+			}
+			jdsp->tmpBuffer[0][i] = y1;
+			jdsp->tmpBuffer[1][i] = y2;
 		}
 	}
 }

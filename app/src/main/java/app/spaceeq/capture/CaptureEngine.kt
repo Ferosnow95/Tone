@@ -7,6 +7,10 @@ import android.media.AudioTrack
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import app.spaceeq.core.FxId
+import app.spaceeq.core.FxState
+import app.spaceeq.core.FxStatus
+import app.spaceeq.core.IrMode
 import app.spaceeq.core.ReassertLog
 import app.spaceeq.core.SpectrumTap
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
@@ -70,18 +74,14 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
         }
     }
 
-    private val callbacks = object : JamesDspWrapper.JamesDspCallbacks {
-        override fun onLiveprogOutput(message: String) {}
-        override fun onLiveprogExec(id: String) {}
-        override fun onLiveprogResult(resultCode: Int, id: String, errorMessage: String?) {}
-        override fun onVdcParseError() {}
-    }
+    private val fx = FxStage()
+    @Volatile private var invalid = false
 
     private fun direct() = ByteBuffer.allocateDirect(CaptureUserService.BLOCK_BYTES).order(ByteOrder.nativeOrder())
 
     /** Builds the engine and the output track and applies [plan]; audio flows after [start]. */
     fun prepare(plan: CapturePlan) {
-        handle = JamesDspWrapper.alloc(callbacks)
+        handle = JamesDspWrapper.alloc(fx.callbacks)
         check(handle != 0L) { "native engine could not be created" }
         JamesDspWrapper.setSamplingRate(handle, CaptureUserService.RATE.toFloat(), false)
         // the first block sizes the native buffers, which must not happen on the audio thread
@@ -118,15 +118,45 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
         if (old == null || old.limiterThresholdDb != plan.limiterThresholdDb || old.limiterReleaseMs != plan.limiterReleaseMs)
             JamesDspWrapper.setLimiter(handle, plan.limiterThresholdDb, plan.limiterReleaseMs)
         if (old == null || old.widen != plan.widen) JamesDspWrapper.setStereoEnhancement(handle, plan.widen != null, (plan.widen ?: 0).toFloat())
-        if (old?.nativeReverb != plan.nativeReverb) gated { JamesDspWrapper.setReverb(handle, plan.nativeReverb != null, plan.nativeReverb ?: 0) }
+        if (fx.needsFade(old?.fx, plan.fx)) gated { fx.apply(handle, old?.fx, plan.fx) }
+        // a change of settings alone is taken over directly
+        else if (old?.fx != plan.fx) fx.apply(handle, old?.fx, plan.fx)
+        // one engine reverb: the chosen studio preset, else the stand-in for an Android reverb that would not attach
+        val reverb = plan.fx.reverbPreset ?: plan.nativeReverb
+        val before = old?.let { it.fx.reverbPreset ?: it.nativeReverb }
+        if (reverb != before) gated {
+            val ok = JamesDspWrapper.setReverb(handle, reverb != null, reverb ?: 0)
+            FxStatus.set(FxId.ENGINE_REVERB, if (!ok) FxState.Failed("the engine refused the reverb preset") else reverb?.let { FxState.Ok })
+        }
         if (old?.crossfeedMode != plan.crossfeedMode) gated { crossfeed(plan.crossfeedMode) }
-        if (old?.convolverFile != plan.convolverFile) {
-            gated { convolver(plan.convolverFile) }
+        if (old == null || old.convolverFile != plan.convolverFile || (plan.convolverFile != null && (old.fx.irMode != plan.fx.irMode || old.fx.irNormalise != plan.fx.irNormalise))) {
+            gated { convolver(plan.convolverFile, plan.fx.irMode, plan.fx.irNormalise) }
+            FxStatus.set(FxId.CONVOLVER, convolverError?.let { FxState.Failed(it) } ?: plan.convolverFile?.let { FxState.Ok })
             if (plan.convolverFile != null) ReassertLog.add("capture", sessionId, null,
                 convolverError?.let { "convolver failed: $it" } ?: "convolver loaded", plan.convolverFile)
         }
         applied = plan
     }
+
+    /**
+     * Called on the control thread. A script giving invalid samples is switched off inside the engine; anything else
+     * doing so stays in the filters, so the engine counts as failed.
+     */
+    fun checkOutput() {
+        if (handle != 0L) fx.checkScript(handle, applied?.fx?.liveProg)
+        if (!invalid || failed != null) return
+        val why = "the engine produced invalid audio"
+        FxStatus.set(FxId.ENGINE, FxState.Failed(why))
+        failed = why
+    }
+
+    /** Media volume below full scale, as positive dB. */
+    fun setVolume(loudnessDb: Double, safetyDb: Double) { if (handle != 0L) fx.setVolume(handle, loudnessDb, safetyDb) }
+
+    /** Estimated level in dBA and the guard's gain reduction, 0 when ear safety is off. */
+    fun safetyLevel(): Pair<Float, Float> =
+        if (handle == 0L || applied?.fx?.safety == null) 0f to 0f
+        else JamesDspWrapper.getEarSafetyEstimatedDba(handle) to JamesDspWrapper.getEarSafetyReductionDb(handle)
 
     private fun gated(block: () -> Unit) {
         if (!running) { block(); return }
@@ -143,14 +173,15 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
         JamesDspWrapper.setCrossfeed(handle, mode != null, mode ?: 0, 0, 0)
     }
 
-    private fun convolver(id: String?) {
+    private fun convolver(id: String?, mode: IrMode, normalise: Boolean) {
         convolverError = null
         fun off() { JamesDspWrapper.setConvolver(handle, false, FloatArray(0), 0, 0) }
         if (id == null) { off(); return }
         val file = Convolvers.file(ctx, id) ?: run { convolverError = "impulse response is missing"; off(); return }
         val info = IntArray(4)
-        val ir = JdspImpResToolbox.ReadImpulseResponseToFloat(file.path, CaptureUserService.RATE, info, 0, intArrayOf(-80, -100, 0, 0, 0, 0))
+        val ir = JdspImpResToolbox.ReadImpulseResponseToFloat(file.path, CaptureUserService.RATE, info, mode.ordinal, intArrayOf(-80, -100, 0, 0, 0, 0))
         if (ir == null || info[1] <= 0) { convolverError = "impulse response could not be read"; off(); return }
+        if (normalise) IrNorm.normalise(ir, info[0], info[1])
         if (!JamesDspWrapper.setConvolver(handle, true, ir, info[0], info[1])) convolverError = "impulse response was rejected"
     }
 
@@ -195,6 +226,7 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
                 val l = gainL; val r = gainR
                 BlockMath.gain(input, pre, FRAMES, lastL, lastR, l, r)
                 lastL = l; lastR = r
+                fx.filter(pre, FRAMES)
 
                 val gating = gate
                 var processed = false
@@ -205,6 +237,7 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
                 }
                 if (processed) {
                     wetView.position(0); wetView.get(mixed)
+                    if (!fx.guard(mixed, FRAMES)) invalid = true
                     JamesDspWrapper.getPreLimiterPeaks(handle, prePeak)
                     reductionDb = JamesDspWrapper.getLimiterGainReductionDb(handle)
                     if (abs(reductionDb) > abs(maxReductionDb)) maxReductionDb = reductionDb
@@ -233,6 +266,7 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
                     ab = BlockMath.crossfade(mixed, original, FRAMES, ab, wantAb, FADE)
                 }
                 if (fadeIn > 0f) fadeIn = BlockMath.crossfade(mixed, silence, FRAMES, fadeIn, 0f, FADE)
+                if (!fx.guard(mixed, FRAMES)) invalid = true
                 for (i in mixed.indices) mixed[i] = mixed[i].coerceIn(-1f, 1f)
                 if (SpectrumTap.wanted) SpectrumTap.ring.writeStereo(mixed, FRAMES)
                 BlockMath.peaks(mixed, FRAMES, outPeak)
