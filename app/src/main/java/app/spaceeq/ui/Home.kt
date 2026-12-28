@@ -1,6 +1,33 @@
 package app.spaceeq.ui
 
 import androidx.compose.foundation.background
+import android.animation.ValueAnimator
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.focusable
 import app.spaceeq.core.VizMath
 import androidx.compose.foundation.clickable
@@ -138,10 +165,78 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, scroll: ScrollState = 
         val dial = minOf(320.dp, maxWidth - 32.dp, maxHeight * .46f).coerceAtLeast(160.dp)
         // the hero has the first screen to itself; presets and tiles start below it
         val first = maxHeight - 40.dp
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = navClearance())) {
+        val clearance = navClearance()
+        // where things sit in the page at rest, in pixels from the top of this box
+        val marks = remember { PageMarks() }
+        var heroBottom by remember { mutableIntStateOf(0) }
+        val extras = remember { FocusRequester() }
+        val scope = rememberCoroutineScope()
+        Column(Modifier.fillMaxSize().onGloballyPositioned { marks.top = it.positionInRoot().y }.verticalScroll(scroll).padding(bottom = clearance)) {
             HomeHeader(headerChip)
-            Column(Modifier.fillMaxWidth().heightIn(min = first.coerceAtLeast(0.dp)).padding(bottom = 80.dp), verticalArrangement = Arrangement.Center) { Hero(dial) }
-            HomeExtras(onOpen)
+            Column(Modifier.fillMaxWidth().heightIn(min = first.coerceAtLeast(0.dp)).padding(bottom = 80.dp), verticalArrangement = Arrangement.Center) {
+                Hero(dial, Modifier.onGloballyPositioned { heroBottom = (it.positionInRoot().y - marks.top).roundToInt() + it.size.height + scroll.value })
+            }
+            HomeExtras(onOpen, Modifier.onGloballyPositioned { marks.extras = (it.positionInRoot().y - marks.top).roundToInt() + scroll.value }.focusRequester(extras).focusGroup())
+        }
+        // room between the On button and the floating nav; without it only a chevron stays, off to the side of the button
+        val roomy = with(LocalDensity.current) { (maxHeight - clearance).toPx() - heroBottom >= cueHeight().toPx() }
+        ScrollCue(scroll, roomy, marks, extras, scope, Modifier.align(if (roomy) Alignment.BottomCenter else Alignment.BottomEnd).padding(bottom = clearance, start = 16.dp, end = 16.dp))
+    }
+}
+
+private class PageMarks { var top = 0f; var extras = 0 }
+
+/** Chevron and label together, never less than a comfortable touch target. */
+@Composable
+private fun cueHeight(): Dp = with(LocalDensity.current) { maxOf(48.dp, CHEVRON + CUE_LINE.toDp()) }
+
+private val CHEVRON = 18.dp
+private val CUE_LINE = 18.sp
+
+/** Says that there is more below. Fades as the page leaves the top; a tap goes there. */
+@Composable
+private fun ScrollCue(scroll: ScrollState, label: Boolean, marks: PageMarks, extras: FocusRequester, scope: CoroutineScope, modifier: Modifier) {
+    val a = LocalAccent.current
+    val ui by Engine.ui.collectAsState()
+    val still = ui.reduceMotion || LocalStillFrame.current != null
+    val density = LocalDensity.current
+    val fade = with(density) { 60.dp.toPx() }
+    val gap = with(density) { 12.dp.roundToPx() }
+    val dip = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        if (still || !ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
+        delay(600)
+        repeat(2) { dip.animateTo(4f, tween(220)); dip.animateTo(0f, tween(260)) }
+    }
+    // a drag that began on the cue keeps it in place (faded out) until the finger lifts
+    val drags = remember { MutableInteractionSource() }
+    val dragged by drags.collectIsDraggedAsState()
+    val shown by remember(scroll, fade) { derivedStateOf { scroll.maxValue > 0 && scroll.value < fade } }
+    if (!shown && !dragged) return
+    Column(
+        modifier.heightIn(min = cueHeight()).widthIn(min = 48.dp)
+            .graphicsLayer { alpha = (1f - scroll.value / fade).coerceIn(0f, 1f) }
+            .clip(RoundedCornerShape(24.dp))
+            // the cue lies over the page, so it passes vertical drags on to it
+            .scrollable(scroll, Orientation.Vertical, reverseDirection = true, interactionSource = drags)
+            .clickable(role = Role.Button) {
+                // the cue leaves during the scroll, so the pad's focus is handed to what it showed
+                scope.launch {
+                    val to = marks.extras - gap
+                    if (still) scroll.scrollTo(to) else scroll.animateScrollTo(to)
+                    runCatching { extras.requestFocus() }
+                }
+            }
+            .semantics { contentDescription = "Show rooms and effects" }
+            .padding(horizontal = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom,
+    ) {
+        if (label) Text("Rooms and effects", color = a.muted, fontSize = 13.sp, lineHeight = CUE_LINE, maxLines = 1)
+        Canvas(Modifier.size(CHEVRON).graphicsLayer { translationY = dip.value.dp.toPx() }) {
+            val w = size.width
+            val stroke = 2.dp.toPx()
+            drawLine(a.muted, Offset(w * .2f, w * .38f), Offset(w * .5f, w * .66f), stroke, StrokeCap.Round)
+            drawLine(a.muted, Offset(w * .5f, w * .66f), Offset(w * .8f, w * .38f), stroke, StrokeCap.Round)
         }
     }
 }

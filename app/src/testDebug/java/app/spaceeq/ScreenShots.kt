@@ -50,6 +50,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import android.os.Looper
+import androidx.compose.ui.test.assertIsDisplayed
 import org.robolectric.annotation.Config
 import kotlin.math.exp
 import kotlin.math.sin
@@ -667,4 +668,50 @@ class ScreenShots {
         rule.onNodeWithContentDescription("250 hertz band").performTouchInput { swipe(center, center + Offset(-300f, 0f), 200) }; settleSwipe()
         assertTrue(exists("Tone effects")); assertTrue(!exists("Space effects"))
     })
+
+    private val cue get() = rule.onNodeWithContentDescription("Show rooms and effects")
+    private fun cueShown() = rule.onAllNodes(androidx.compose.ui.test.hasContentDescription("Show rooms and effects")).fetchSemanticsNodes().isNotEmpty()
+
+    /** The cue is on screen, on the first page, clear of the On button. */
+    private fun checkCue(label: Boolean) {
+        cue.assertIsDisplayed()
+        assertEquals(label, exists("Rooms and effects"))
+        val c = cue.fetchSemanticsNode().boundsInRoot
+        val on = rule.onNodeWithContentDescription("Tone").fetchSemanticsNode().boundsInRoot
+        assertTrue("cue $c over On $on", !c.overlaps(on))
+        assertTrue("target $c", c.height >= 96f && c.width >= 96f)
+    }
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun homeCueAtTheTop() = shot("home-cue-top", 0, check = { checkCue(label = true) })
+    @Test @Config(sdk = [37], qualifiers = FOLDED, fontScale = 1.3f) fun homeCueLargeFont() = shot("home-cue-font13", 0, check = { checkCue(label = true) })
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h560dp-xhdpi") fun homeCueShortWindow() = shot("home-cue-short", 0, check = { checkCue(label = false) })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun homeCueTap() = shot("home-cue-tapped", 0, then = {
+        cue.performClick(); settle()
+    }, check = {
+        assertTrue("cue still there", !cueShown())
+        rule.onNodeWithText("Reverb").assertIsDisplayed()
+    })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun homeCueFromThePad() = shot("home-cue-pad", 0, then = {
+        padMode()
+        cue.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus); settle()
+        press(KeyEvent.KEYCODE_DPAD_CENTER); settle()
+    }, check = {
+        assertTrue("cue still there", !cueShown())
+        rule.onNodeWithText("Reverb").assertIsDisplayed()
+    })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun homeCueDragScrolls() = shot("home-cue-dragged", 0, then = {
+        cue.performTouchInput { swipeUp(startY = centerY, endY = centerY - 600f, durationMillis = 300) }; settle()
+    }, check = { assertTrue("cue still there", !cueShown()) })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun homeCueSwipesSideways() = shot("home-cue-swiped", 0, then = {
+        cue.performTouchInput { swipe(Offset(centerX, centerY), Offset(centerX - 500f, centerY), 250) }; settle()
+    }, check = {
+        rule.onNodeWithContentDescription("Show rooms and effects").assertDoesNotExist()
+        assertTrue(exists("Bass"))
+    })
+
+    @Test @Config(sdk = [37], qualifiers = "w390dp-h844dp-xxhdpi") fun burstLarge() = shot("home-burst-large", 0, ui = UiSettings(hero = 3))
 }

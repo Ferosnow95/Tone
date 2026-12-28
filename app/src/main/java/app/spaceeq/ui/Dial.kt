@@ -47,7 +47,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val STEPS = 192
+private const val STEPS = 384
 private val COS = FloatArray(STEPS) { cos(it * 2 * PI / STEPS).toFloat() }
 private val SIN = FloatArray(STEPS) { sin(it * 2 * PI / STEPS).toFloat() }
 
