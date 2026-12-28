@@ -2,11 +2,8 @@ package app.spaceeq.ui
 
 import app.spaceeq.core.LayoutKind
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,11 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,21 +23,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.graphics.shapes.CornerRounding
-import androidx.graphics.shapes.RoundedPolygon
-import androidx.graphics.shapes.circle
-import androidx.graphics.shapes.star
 import app.spaceeq.core.Engine
 import app.spaceeq.core.PreDelayMode
 import app.spaceeq.core.Toggle
-import androidx.compose.ui.draw.alpha
 import app.spaceeq.core.ReverbControls
 import app.spaceeq.core.ReverbMath
 import app.spaceeq.core.RoomPreset
@@ -81,13 +66,21 @@ fun SpaceScreen(chip: String?, scroll: ScrollState = rememberScrollState(), head
     val refused by app.spaceeq.core.VirtSupport.refusedSet.collectAsState()
     val speakerRefused = app.spaceeq.core.VirtSupport.key("TRANSAURAL", route.kind) in refused
     var more by remember { mutableStateOf(false) }
+    val noReverb by app.spaceeq.core.ReverbSupport.unavailable.collectAsState()
+    val players by Engine.players.collectAsState()
+    val current by Engine.currentApp.collectAsState()
+    // a captured app gets the native engine's reverb when Android has none
+    val reverbHere = !noReverb || players.firstOrNull { it.pkg == current }?.engine == app.spaceeq.core.EngineKind.CAPTURE
     fun setControls(f: (ReverbControls) -> ReverbControls) = Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(controls = f(p.space.controls)))) }
 
-    val ui by Engine.ui.collectAsState()
     Column(Modifier.verticalScroll(scroll).padding(bottom = navClearance())) {
-        if (header) ScreenHeader("Space", "Room and stage around your music", chip) else Spacer(Modifier.height(topGap()))
+        if (header) {
+            ScreenHeader("Space", "Room and stage around your music", chip)
+            FailureLine(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
+        } else Spacer(Modifier.height(topGap()))
+        fun line(text: String) = if (sw.space) text else "Held off by the Space switch"
         Panes(left = {
-            Card { HeaderSwitch("Space effects", sw.space, { Engine.setToggle(Toggle.SPACE, it) }, "Master switch for reverb and virtualizer") }
+            Card { HeaderSwitch("Space effects", sw.space, { Engine.setToggle(Toggle.SPACE, it) }, "Master switch for everything on this screen") }
             Card {
                 H2("Styles")
                 ChipFlow { app.spaceeq.core.EFFECT_STYLES.forEach { st -> PresetChip(st.label, profile.style == st.id) { Engine.applyStyle(st) } } }
@@ -98,14 +91,12 @@ fun SpaceScreen(chip: String?, scroll: ScrollState = rememberScrollState(), head
                 LabeledSlider("Amount", s.amount / 100f, "${s.amount}%", { v -> Engine.updateProfile { p -> p.copy(space = p.space.copy(amount = (v * 100).roundToInt())) } })
                 ChipFlow { SPACE_PRESETS.forEach { p -> PresetChip(p.label, s.presetId == p.id) { Engine.updateProfile { it.copy(space = it.space.withPreset(p)) } } } }
             }
-            Card(Modifier.alpha(if (sw.reverbOn) 1f else .55f)) {
-                HeaderSwitch("Reverb", sw.reverb, { Engine.setToggle(Toggle.REVERB, it) }, if (sw.space) null else "Held off by the Space switch")
-                val rooms = RoomPreset.entries
-                for (row in rooms.chunked(3)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { r -> RoomTile(r, s.room == r, Modifier.weight(1f)) { Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(room = r, controls = r.controls))) } } }
-                    }
-                }
+            EffectCard("reverb", "Reverb", if (!reverbHere) "Not available on this device" else line("${s.room.label} · ${Fmt.sec(ReverbMath.effectiveDecayMs(s.controls, caps))} · wet ${Fmt.db(ReverbMath.wetDb(s.controls.wet))}"),
+                sw.reverb, { Engine.setToggle(Toggle.REVERB, it) }, dimmed = !sw.reverbOn, available = reverbHere) {
+                SelectField("Room", RoomPreset.entries.map { SelectItem(it.name, it.label) }, s.room.name, { k ->
+                    val r = RoomPreset.valueOf(k)
+                    Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(room = r, controls = r.controls))) }
+                })
                 LabeledSlider("Size", s.controls.size, ReverbMath.sizeLabel(s.controls.size), { v -> setControls { it.copy(size = v) } })
                 LabeledSlider("Decay", s.controls.decay, Fmt.sec(ReverbMath.effectiveDecayMs(s.controls, caps)), { v -> setControls { it.copy(decay = v) } })
                 LabeledSlider("Wet", s.controls.wet, Fmt.db(ReverbMath.wetDb(s.controls.wet)), { v -> setControls { it.copy(wet = v) } })
@@ -121,8 +112,7 @@ fun SpaceScreen(chip: String?, scroll: ScrollState = rememberScrollState(), head
                 }
             }
         }, right = {
-            Card(Modifier.alpha(if (sw.virtOn) 1f else .55f)) {
-                HeaderSwitch("Virtualizer", sw.virtualizer, { Engine.setToggle(Toggle.VIRTUALIZER, it) }, if (sw.space) null else "Held off by the Space switch")
+            EffectCard("virtualizer", "Virtualizer", line("${s.virtMode.label} · strength ${Fmt.pct(s.virtStrength)}"), sw.virtualizer, { Engine.setToggle(Toggle.VIRTUALIZER, it) }, dimmed = !sw.virtOn) {
                 Segmented(VirtMode.entries.map { it.label }, s.virtMode.ordinal, { i -> Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(virtMode = VirtMode.entries[i]))) } })
                 LabeledSlider("Strength", s.virtStrength, Fmt.pct(s.virtStrength), { v -> Engine.updateProfile { p -> p.copy(space = p.space.custom(p.space.copy(virtStrength = v))) } })
                 Text(
@@ -135,33 +125,7 @@ fun SpaceScreen(chip: String?, scroll: ScrollState = rememberScrollState(), head
                 )
                 Text("These settings are saved for ${route.cls.label.lowercase()} and switch automatically with the output.", color = a.muted, fontSize = 12.sp)
             }
-            CaptureOnlyCard()
-            // the hero is only on the folded Home; elsewhere the shape is chosen in Settings
-            if (LocalLayout.current == LayoutKind.FOLDED) Card {
-                H2("Hero shape")
-                HeroShapeChips(ui.hero)
-            }
+            CaptureEffects()
         })
-    }
-}
-
-@Composable
-private fun RoomTile(r: RoomPreset, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val a = LocalAccent.current
-    val poly = remember(r) {
-        when (r) {
-            RoomPreset.PLATE -> RoundedPolygon.circle(numVertices = 9)
-            else -> RoundedPolygon.star(when (r) { RoomPreset.SMALL_ROOM -> 5; RoomPreset.STUDIO -> 6; RoomPreset.HALL -> 8; RoomPreset.LARGE_HALL -> 9; else -> 12 }, 1f, .8f, CornerRounding(.45f), CornerRounding(.45f))
-        }
-    }
-    Column(
-        modifier.clip(RoundedCornerShape(24.dp)).background(if (selected) a.container else a.surfaceHigh).clickable(role = Role.RadioButton, onClick = onClick).padding(vertical = 10.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Canvas(Modifier.size(40.dp)) {
-            val p = CookieShape.cubicsToPath(poly.cubics, size.width / 2, size.height / 2, size.width / 2 * .92f, 0f)
-            drawPath(p, if (selected) a.primary else a.outline)
-        }
-        Text(r.label, color = a.text, fontSize = 13.sp, maxLines = 1)
     }
 }

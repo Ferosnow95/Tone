@@ -30,6 +30,11 @@ object Convolvers {
         }.getOrNull()
     }
 
+    /** Removes an imported file; the bundled ones stay. */
+    fun delete(ctx: Context, id: String) {
+        if (id.startsWith("user:")) File(userDir(ctx), File(id.substringAfter(':')).name).delete()
+    }
+
     /** Copies the picked document; returns its id, or null when it is not a wav, flac or irs file. */
     fun import(ctx: Context, uri: Uri): String? = runCatching {
         val shown = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }

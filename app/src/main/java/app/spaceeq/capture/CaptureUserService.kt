@@ -14,6 +14,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Parcel
@@ -26,10 +27,12 @@ import androidx.annotation.Keep
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
 /**
- * Runs in its own Shizuku process: uid 2000 (shell), or 0 where Shizuku itself runs as root. Registers a loopback audio policy that matches only the given
+ * Runs in its own Shizuku process as the shell (uid 2000); where Shizuku runs as root it gives that up first. Registers a loopback audio policy that matches only the given
  * app uids and pipes their audio (48 kHz float stereo) to Tone. There is deliberately no global submix
  * fallback: capturing everything would include Tone's own output and feed back.
  */
@@ -60,8 +63,35 @@ class CaptureUserService() : Binder() {
     private var client: IBinder? = null
     private var shellCtx: Context? = null
     @Volatile private var lastError = ""
+    @Volatile private var lastDetail = ""
+    /** The way of recording that worked, sent back so the next start tries it first. */
+    @Volatile private var method = -1
+
+    /** Who Shizuku started us as; its server keeps calling with this uid. */
+    private val launchUid = Os.getuid()
+    private var dropError: String? = null
+
+    init {
+        // the constructor runs before any audio class or binder call of ours
+        if (launchUid == 0) dropError = dropMainThread()
+        Log.i(TAG, "helper started as uid $launchUid, now ${Os.getuid()}${dropError?.let { " ($it)" } ?: ""}")
+    }
+
+    /** Binder reports the main thread's uid, so that is the one that has to change. */
+    private fun dropMainThread(): String? {
+        if (Process.myTid() == Process.myPid()) return RootDrop.drop()
+        val looper = Looper.getMainLooper() ?: return "no main looper"
+        var error: String? = "the main thread did not answer"
+        val done = CountDownLatch(1)
+        Handler(looper).post { error = RootDrop.drop(); done.countDown() }
+        done.await(1, TimeUnit.SECONDS)
+        return error
+    }
+
+    private fun who() = "helper uid $launchUid" + (if (launchUid == 0) " -> ${Os.getuid()}" else "") + (dropError?.let { " ($it)" } ?: "")
 
     private val death = IBinder.DeathRecipient {
+        RootDrop.drop()
         Log.w(TAG, "client died, releasing capture")
         stop()
         exitProcess(0)
@@ -82,17 +112,18 @@ class CaptureUserService() : Binder() {
             override fun getPackageName() = "com.android.shell"
             override fun getOpPackageName() = "com.android.shell"
             override fun getAttributionSource(): AttributionSource =
-                if (Build.VERSION.SDK_INT >= 31) AttributionSource.Builder(SHELL_UID).setPackageName("com.android.shell").build()
+                if (Build.VERSION.SDK_INT >= 31) AttributionSource.Builder(RootDrop.SHELL).setPackageName("com.android.shell").build()
                 else super.getAttributionSource()
         }
         shellCtx = wrapped
         return wrapped
     }
 
-    @SuppressLint("PrivateApi", "MissingPermission")
-    private fun open(uids: IntArray): Session? {
-        val ctx = shellContext()
-        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    /** The mix that loops the listed apps back to us, and a policy that holds it. */
+    private class Loopback(val policy: Any, val mix: Any, val mixClass: Class<*>, val policyClass: Class<*>)
+
+    @SuppressLint("PrivateApi")
+    private fun loopback(ctx: Context, uids: IntArray): Loopback {
         val int = Int::class.javaPrimitiveType
 
         val ruleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")
@@ -112,46 +143,89 @@ class CaptureUserService() : Binder() {
         val mixBuilder = mixBuilderClass.getConstructor(ruleClass).newInstance(mixingRule)
         mixBuilderClass.getMethod("setFormat", AudioFormat::class.java).invoke(mixBuilder, format(AudioFormat.CHANNEL_OUT_STEREO))
         mixBuilderClass.getMethod("setRouteFlags", int).invoke(mixBuilder, mixClass.getField("ROUTE_FLAG_LOOP_BACK").getInt(null))
-        val mix = mixBuilderClass.getMethod("build").invoke(mixBuilder)
+        val mix = mixBuilderClass.getMethod("build").invoke(mixBuilder)!!
 
         val policyClass = Class.forName("android.media.audiopolicy.AudioPolicy")
         val policyBuilderClass = Class.forName("android.media.audiopolicy.AudioPolicy\$Builder")
         val pb = policyBuilderClass.getConstructor(Context::class.java).newInstance(ctx)
         policyBuilderClass.getMethod("addMix", mixClass).invoke(pb, mix)
-        val policy = policyBuilderClass.getMethod("build").invoke(pb)!!
+        return Loopback(policyBuilderClass.getMethod("build").invoke(pb)!!, mix, mixClass, policyClass)
+    }
 
-        val rc = AudioManager::class.java.getMethod("registerAudioPolicy", policyClass).invoke(am, policy) as Int
-        if (rc != 0) { lastError = "registerAudioPolicy returned $rc"; Log.e(TAG, "helper uid ${Process.myUid()}: $lastError"); return null }
-
+    /** Registers a fresh policy and records from it in one of the three ways; a failure leaves nothing registered. */
+    @SuppressLint("PrivateApi", "MissingPermission", "DiscouragedPrivateApi")
+    private fun attempt(way: Int, ctx: Context, am: AudioManager, uids: IntArray): Session {
+        val l = loopback(ctx, uids)
+        val rc = if (way == WAY_STATIC) AudioManager::class.java.getDeclaredMethod("registerAudioPolicyStatic", l.policyClass).also { it.isAccessible = true }.invoke(null, l.policy) as Int
+        else AudioManager::class.java.getMethod("registerAudioPolicy", l.policyClass).invoke(am, l.policy) as Int
+        check(rc == 0) { "registerAudioPolicy returned $rc" }
         var record: AudioRecord? = null
         try {
-            val address = mixClass.getMethod("getRegistration").invoke(mix) as String
-            val ab = AudioAttributes.Builder()
-            AudioAttributes.Builder::class.java.getMethod("setInternalCapturePreset", int).invoke(ab, MediaRecorder.AudioSource.REMOTE_SUBMIX)
-            AudioAttributes.Builder::class.java.getMethod("addTag", String::class.java).invoke(ab, "addr=$address")
-            val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_FLOAT)
-            val rb = AudioRecord.Builder().setAudioFormat(format(AudioFormat.CHANNEL_IN_STEREO)).setBufferSizeInBytes(maxOf(BLOCK_BYTES * 2, min))
-            if (Build.VERSION.SDK_INT >= 31) rb.setContext(ctx)
-            AudioRecord.Builder::class.java.getMethod("setAudioAttributes", AudioAttributes::class.java).invoke(rb, ab.build())
-            record = rb.build()
-            check(record.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord state ${record.state}" }
+            record = if (way == WAY_BUILDER) builtRecord(ctx, l)
+            else l.policyClass.getMethod("createAudioRecordSink", l.mixClass).invoke(l.policy, l.mix) as AudioRecord?
+            val r = checkNotNull(record) { "no AudioRecord" }
+            check(r.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord state ${r.state}" }
             val pipe = ParcelFileDescriptor.createPipe()
             if (Build.VERSION.SDK_INT >= 30) runCatching { Os.fcntlInt(pipe[1].fileDescriptor, F_SETPIPE_SZ, PIPE_BYTES) }
                 .onFailure { Log.w(TAG, "pipe size not capped: ${it.message}") }
             readEnd = pipe[0]
-            return Session(record, policy, am, pipe[1])
+            return Session(r, l.policy, am, pipe[1])
         } catch (t: Throwable) {
             runCatching { record?.release() }
-            unregister(am, policy)
+            unregister(am, l.policy)
             throw t
         }
     }
+
+    @SuppressLint("PrivateApi", "MissingPermission")
+    private fun builtRecord(ctx: Context, l: Loopback): AudioRecord {
+        val address = l.mixClass.getMethod("getRegistration").invoke(l.mix) as String
+        val ab = AudioAttributes.Builder()
+        AudioAttributes.Builder::class.java.getMethod("setInternalCapturePreset", Int::class.javaPrimitiveType).invoke(ab, MediaRecorder.AudioSource.REMOTE_SUBMIX)
+        AudioAttributes.Builder::class.java.getMethod("addTag", String::class.java).invoke(ab, "addr=$address")
+        val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_FLOAT)
+        val rb = AudioRecord.Builder().setAudioFormat(format(AudioFormat.CHANNEL_IN_STEREO)).setBufferSizeInBytes(maxOf(BLOCK_BYTES * 2, min))
+        if (Build.VERSION.SDK_INT >= 31) rb.setContext(ctx)
+        AudioRecord.Builder::class.java.getMethod("setAudioAttributes", AudioAttributes::class.java).invoke(rb, ab.build())
+        return rb.build()
+    }
+
+    /** Tries each way in turn, [preferred] first; null with [lastError] and [lastDetail] set when none records. */
+    private fun open(uids: IntArray, preferred: Int): Session? {
+        val ctx = shellContext()
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val failures = ArrayList<String>()
+        for (way in CaptureDiag.attemptOrder(preferred, WAYS.size)) {
+            try {
+                val s = attempt(way, ctx, am, uids)
+                method = way
+                Log.i(TAG, "${who()}: recording through ${WAYS[way]}")
+                return s
+            } catch (t: Throwable) {
+                val why = (t.cause ?: t).let { "${it.javaClass.simpleName}: ${it.message}" }
+                failures += "${WAYS[way]}: $why"
+                Log.e(TAG, "${who()}: ${WAYS[way]} failed", t)
+            }
+        }
+        lastError = "recording refused by the system"
+        lastDetail = (listOf(who()) + failures + audioLog()).joinToString("\n")
+        return null
+    }
+
+    /** What the audio stack logged about the refusal; the shell may read the log. */
+    private fun audioLog(): List<String> = runCatching {
+        val p = ProcessBuilder("logcat", "-d", "-t", "600", "-v", "threadtime").redirectErrorStream(true).start()
+        val lines = p.inputStream.bufferedReader().use { it.readLines() }
+        p.destroy()
+        CaptureDiag.pickLines(lines)
+    }.getOrElse { listOf("logcat unavailable: ${it.message}") }
 
     private var readEnd: ParcelFileDescriptor? = null
 
     private fun format(mask: Int) = AudioFormat.Builder().setSampleRate(RATE).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build()
 
     private fun pump(s: Session) {
+        RootDrop.drop()
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val buf = ByteBuffer.allocateDirect(BLOCK_BYTES).order(ByteOrder.nativeOrder())
         val out = FileOutputStream(s.writeFd.fileDescriptor).channel
@@ -177,6 +251,7 @@ class CaptureUserService() : Binder() {
 
     /** A reader that stopped reading must not leave the captured apps muted. */
     private fun watch(s: Session) {
+        RootDrop.drop()
         while (s.running) {
             Thread.sleep(500)
             val since = s.writingSince
@@ -188,22 +263,23 @@ class CaptureUserService() : Binder() {
     }
 
     @Synchronized
-    private fun start(uids: IntArray, token: IBinder): ParcelFileDescriptor? {
+    private fun start(uids: IntArray, token: IBinder, preferred: Int): ParcelFileDescriptor? {
         stop()
-        lastError = ""
+        lastError = ""; lastDetail = ""
         if (uids.isEmpty()) { lastError = "no apps to capture"; return null }
-        Log.i(TAG, "starting capture, helper uid ${Process.myUid()}")
+        Log.i(TAG, "starting capture, ${who()}")
         return try {
             token.linkToDeath(death, 0)
             client = token
-            val s = open(uids) ?: run { lastError = "helper uid ${Process.myUid()}: $lastError"; return null }
+            val s = open(uids, preferred) ?: return null
             session = s
             s.thread = Thread({ pump(s) }, "tone-capture").also { it.start() }
             Thread({ watch(s) }, "tone-capture-watch").apply { isDaemon = true }.start()
             readEnd.also { readEnd = null }
         } catch (t: Throwable) {
-            lastError = "helper uid ${Process.myUid()}: ${t.cause ?: t}"
-            Log.e(TAG, "capture start failed, helper uid ${Process.myUid()}", t)
+            lastError = (t.cause ?: t).toString()
+            lastDetail = (listOf(who()) + audioLog()).joinToString("\n")
+            Log.e(TAG, "capture start failed, ${who()}", t)
             stop()
             null
         }
@@ -230,9 +306,11 @@ class CaptureUserService() : Binder() {
     }
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+        // binder threads were started as whoever started the process
+        if (launchUid == 0) RootDrop.drop()
         if (code == TX_DESTROY) {
             // sent by the Shizuku server itself, or by Tone
-            if (getCallingUid() != Process.myUid() && !callerAllowed()) throw SecurityException("caller not allowed")
+            if (getCallingUid() != launchUid && getCallingUid() != Process.myUid() && !callerAllowed()) throw SecurityException("caller not allowed")
             stop()
             exitProcess(0)
         }
@@ -245,16 +323,18 @@ class CaptureUserService() : Binder() {
             return true
         }
         val uids = data.createIntArray()?.filter { it >= Process.FIRST_APPLICATION_UID }?.distinct()?.toIntArray() ?: IntArray(0)
-        val pfd = start(uids, data.readStrongBinder())
+        val pfd = start(uids, data.readStrongBinder(), data.readInt())
         reply!!.writeNoException()
         if (pfd != null) {
             reply.writeInt(1)
             pfd.writeToParcel(reply, 0)
-            reply.writeInt(Process.myUid())
+            reply.writeString(who())
+            reply.writeInt(method)
             runCatching { pfd.close() }
         } else {
             reply.writeInt(0)
             reply.writeString(lastError)
+            reply.writeString(lastDetail)
         }
         return true
     }
@@ -267,7 +347,9 @@ class CaptureUserService() : Binder() {
         const val TX_STOP = FIRST_CALL_TRANSACTION + 1
         const val TX_DESTROY = 16777115
         const val RATE = 48_000
-        private const val SHELL_UID = 2000
+        private const val WAY_BUILDER = 0
+        private const val WAY_STATIC = 2
+        private val WAYS = listOf("AudioRecord.Builder", "createAudioRecordSink", "registerAudioPolicyStatic + createAudioRecordSink")
         const val BLOCK_BYTES = 2048 * 4
         const val PIPE_BYTES = BLOCK_BYTES * 2
         private const val F_SETPIPE_SZ = 1031

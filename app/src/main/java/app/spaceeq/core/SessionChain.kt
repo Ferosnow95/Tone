@@ -12,6 +12,10 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
 
     val reverb = Slot("Reverb"); val virt = Slot("Virtualizer"); val dp = Slot("Equalizer"); val loud = Slot("Loudness")
     val slots get() = listOf(dp, reverb, virt, loud)
+    /** The reverb slot holds a PresetReverb, which takes a preset number instead of parameters. */
+    var presetReverb = false; private set
+    /** Whether a reverb this chain cannot create counts against the device. */
+    var marksSupport = true
 
     /** Set when a CLOSE broadcast or a missing track starts the 15 s keep-alive; 0 while open. */
     @Volatile var closedAt = 0L
@@ -78,10 +82,33 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         }
         fun mk(s: Slot, make: () -> AudioEffect) { if (s.fx == null) { create(s, make); if (s.fx != null) { made += s.name; forget(s.name) } } }
         mk(dp) { EffectIo.createDynamics(session) }
-        mk(reverb) { EffectIo.createReverb(session) }
+        if (!ReverbSupport.unavailable.value) {
+            mk(reverb) { presetReverb = false; EffectIo.createReverb(session) }
+            // only once the session is known to be good, so that an early refusal is not taken for a missing effect
+            if (reverb.fx == null && reverb.error != null && (dp.fx != null || reverb.attempts >= 3)) otherReverb()?.let { made += it }
+        }
         mk(virt) { EffectIo.createVirtualizer(session) }
         mk(loud) { EffectIo.createLoudness(session) }
         return made
+    }
+
+    /** Any other insert reverb the device has; returns the slot name when one was created. */
+    private fun otherReverb(): String? {
+        val original = reverb.error
+        val attempts = reverb.attempts
+        for (c in ReverbFallback.candidates(ReverbSupport.describe(session, pkg))) {
+            presetReverb = c.preset
+            create(reverb) { EffectIo.createGeneric(c.type, c.uuid, Int.MAX_VALUE, session) }
+            if (reverb.fx != null) {
+                forget(reverb.name)
+                ReassertLog.add("reverb", session, pkg, "using ${c.name} instead of the environmental reverb", original ?: "")
+                return reverb.name
+            }
+        }
+        presetReverb = false
+        reverb.error = original; reverb.attempts = attempts
+        if (marksSupport && dp.fx != null && attempts >= 3) ReverbSupport.mark(session, pkg)
+        return null
     }
 
     private fun rec(effect: String, param: String, written: String, rc: String, readback: String, mismatch: Boolean) {
@@ -107,7 +134,14 @@ class SessionChain(val session: Int, var pkg: String, private val myPid: Int) {
         wanted = if (bypass) BooleanArray(4) else booleanArrayOf(plan.dpOn, plan.reverb != null, plan.virt != null, plan.loudnessMb != null)
         (dp.fx as? DynamicsProcessing)?.let { fx -> if (wanted[0]) pushDp(fx, plan, notes, force) }
         reverb.fx?.let { fx ->
-            plan.reverb?.takeIf { wanted[1] }?.let { p ->
+            if (presetReverb) plan.reverb?.takeIf { wanted[1] }?.let { p ->
+                val n = ReverbFallback.insertPreset(p.decayMs, Engine.profile.value.space.room == RoomPreset.PLATE)
+                if (changed("Reverb.preset", n.toString(), force)) {
+                    val r = EffectIo.setParam(fx, EffectIo.i32(0), EffectIo.i16(n))
+                    if (r != 0) notes += "reverb preset=$r" else last["Reverb.preset"] = n.toString()
+                    rec("Reverb", "preset", n.toString(), r.toString(), readInt(fx, 0, 2)?.toString() ?: "n/a", false)
+                }
+            } else plan.reverb?.takeIf { wanted[1] }?.let { p ->
                 val names = listOf("roomLevel", "roomHF", "decayTime", "decayHFRatio", "reflectionsLevel", "reflectionsDelay", "reverbLevel", "reverbDelay", "diffusion", "density")
                 val values = listOf(p.roomMb, p.roomHfMb, p.decayMs, p.decayHfRatio, p.reflectionsMb, p.reflectionsDelayMs, p.reverbMb, p.reverbDelayMs, p.diffusion, p.density)
                 val sizes = listOf(2, 2, 4, 2, 2, 4, 2, 4, 2, 2)

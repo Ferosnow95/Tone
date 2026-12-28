@@ -97,7 +97,7 @@ object DeviceCapsProbe {
     fun run(chain: SessionChain): DeviceCaps {
         val notes = ArrayList<String>()
         val rev = HashMap<Int, ParamCap>()
-        val rfx = chain.reverb.fx
+        val rfx = chain.reverb.fx.takeUnless { chain.presetReverb }
         for (d in DeviceCaps.DEFS) {
             if (rfx == null) { rev[d.idx] = ParamCap(false, 0, 0); continue }
             val accepts = { v: Int ->

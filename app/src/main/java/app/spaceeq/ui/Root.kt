@@ -1,5 +1,7 @@
 package app.spaceeq.ui
 
+import androidx.compose.runtime.rememberUpdatedState
+import app.spaceeq.core.Nav
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
@@ -90,8 +92,14 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 
-// tab ids are fixed (the fix notification opens Pipeline by id); this is also the order shown
-private val TABS = listOf(Triple(0, "Home", Icons24.HOME), Triple(2, "Tone", Icons24.TONE), Triple(1, "Space", Icons24.SPACE), Triple(3, "Pipeline", Icons24.PIPELINE))
+private fun tabs(wide: Boolean): List<Triple<Int, String, String>> = Nav.order(wide).map {
+    when (it) {
+        Nav.HOME -> Triple(it, "Home", Icons24.HOME)
+        Nav.TONE -> Triple(it, "Tone", Icons24.TONE)
+        Nav.SPACE -> Triple(it, "Space", Icons24.SPACE)
+        else -> Triple(it, "Dynamics", Icons24.DYNAMICS)
+    }
+}
 private val NAV_HEIGHT = 68.dp
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -108,9 +116,10 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
     val target = matched ?: base
     var settings by rememberSaveable { mutableStateOf(false) }
     val a = animateAccent(target)
-    var tab by rememberSaveable { mutableIntStateOf(startTab) }
+    var tab by rememberSaveable { mutableIntStateOf(if (startTab == Nav.PIPELINE) Nav.HOME else startTab) }
+    var pipeline by rememberSaveable { mutableStateOf(startTab == Nav.PIPELINE) }
     var setup by remember { mutableStateOf(!Engine.prefs.setupDone) }
-    LaunchedEffect(fixSignal) { if (fixSignal > 0) { tab = 3; Engine.reattach() } }
+    LaunchedEffect(fixSignal) { if (fixSignal > 0) { settings = false; pipeline = true; Engine.reattach() } }
     val scheme = darkColorScheme(
         primary = a.primary, onPrimary = a.onPrimary, primaryContainer = a.container, onPrimaryContainer = a.text,
         secondary = a.primary, onSecondary = a.onPrimary, secondaryContainer = a.container, onSecondaryContainer = a.text,
@@ -125,16 +134,15 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
     }
 
     MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), typography = remember { toneTypography() }) {
-        CompositionLocalProvider(LocalAccent provides a, LocalOpenSettings provides { settings = true }, LocalTextStyle provides LocalTextStyle.current.merge(TextStyle(fontFamily = GoogleSansFlex))) {
+        CompositionLocalProvider(LocalAccent provides a, LocalOpenSettings provides { settings = true }, LocalOpenPipeline provides { pipeline = true }, LocalTextStyle provides LocalTextStyle.current.merge(TextStyle(fontFamily = GoogleSansFlex))) {
             if (setup) {
                 SetupScreen(requestNotifications) { Engine.prefs.setupDone = true; setup = false }
             } else {
-                DisposableEffect(Unit) {
-                    PadTabs.step = { d -> if (!settings) tab = GamepadKeys.tab(TABS.map { it.first }, tab, d) }
-                    onDispose { PadTabs.step = null }
-                }
                 Box(Modifier.fillMaxSize().background(a.bg)) {
-                    Screens(tab, { tab = it }, chip, settings)
+                    Screens(tab, { tab = it }, chip, settings || pipeline)
+                    androidx.compose.animation.AnimatedVisibility(pipeline, enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 8 }, exit = androidx.compose.animation.fadeOut()) {
+                        PipelineOverlay { pipeline = false }
+                    }
                     androidx.compose.animation.AnimatedVisibility(settings, enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 8 }, exit = androidx.compose.animation.fadeOut()) {
                         SettingsScreen { settings = false }
                     }
@@ -147,14 +155,15 @@ fun SpaceEqRoot(requestNotifications: () -> Unit, startTab: Int, fixSignal: Int)
 
 /**
  * The three layouts, chosen by window size. Narrow: Home shows the hero and Tone and Space dock the graph in the nav
- * pill. From 600 dp wide: graph and visualizer on the left, the tab's controls on the right; when such a window is
+ * pill. Wider layouts keep the graph on screen and have no Home.
+ * From 600 dp wide: graph and visualizer on the left, the tab's controls on the right; when such a window is
  * also low (a landscape handheld or phone), the nav becomes a rail and nothing on the left scrolls.
  * Tab, scroll positions and the selected point live above all three, so resizing keeps them.
  */
 @Composable
 private fun Screens(tab: Int, onTab: (Int) -> Unit, chip: String, covered: Boolean) {
     val a = LocalAccent.current
-    val scrolls = listOf(rememberScrollState(), rememberScrollState(), rememberScrollState(), rememberScrollState())
+    val scrolls = listOf(rememberScrollState(), rememberScrollState(), rememberScrollState(), rememberScrollState(), rememberScrollState())
     val selection = rememberSaveable { mutableIntStateOf(-1) }
     val layer = rememberGraphicsLayer()
     val density = LocalDensity.current
@@ -185,37 +194,41 @@ private fun Screens(tab: Int, onTab: (Int) -> Unit, chip: String, covered: Boole
             val layout = Layouts.of(maxWidth.value, maxHeight.value)
             val wide = layout == LayoutKind.WIDE
             val compact = layout == LayoutKind.COMPACT
-            val width = maxWidth
             val height = maxHeight
-            val docked = layout == LayoutKind.FOLDED && (tab == 1 || tab == 2)
+            val twoPane = wide || compact
+            val shown = Nav.shown(tab, twoPane)
+            val step by rememberUpdatedState<(Int) -> Unit>({ d -> if (!covered) onTab(GamepadKeys.tab(Nav.order(twoPane), shown, d)) })
+            DisposableEffect(Unit) {
+                PadTabs.step = { d -> step(d) }
+                onDispose { PadTabs.step = null }
+            }
+            val docked = layout == LayoutKind.FOLDED && (shown == Nav.TONE || shown == Nav.SPACE)
             val extra = if (docked) (navHeight - NAV_HEIGHT).coerceAtLeast(0.dp) else 0.dp
             val onHeight: (Int) -> Unit = { navHeight = with(density) { it.toDp() } }
 
             CompositionLocalProvider(LocalDockExtra provides extra, LocalLayout provides layout) {
                 if (compact) Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                    NavRail(tab, onTab, home, navFocus)
+                    NavRail(shown, onTab, home, navFocus)
                     CompactPane(chip, Modifier.weight(.52f).fillMaxHeight())
                     Box(Modifier.weight(.48f).fillMaxHeight()) {
-                        CompositionLocalProvider(LocalNavClearance provides if (tab == 3) 80.dp else 8.dp) {
-                            Crossfade(tab, label = "pane") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = true) }
+                        CompositionLocalProvider(LocalNavClearance provides 8.dp) {
+                            Crossfade(shown, label = "pane") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = true) }
                         }
-                        if (tab == 3) PipelineFab(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp))
                     }
                 } else {
                     Box(recorded.statusBarsPadding()) {
                         if (wide) Row(Modifier.fillMaxSize()) {
                             LeftPane(chip, Modifier.weight(.52f).fillMaxHeight())
                             Box(Modifier.weight(.48f).fillMaxHeight()) {
-                                Crossfade(tab, label = "pane") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = true) }
+                                Crossfade(shown, label = "pane") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = true) }
                             }
-                        } else Crossfade(tab, label = "tab") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = false) }
+                        } else Crossfade(shown, label = "tab") { t -> Screen(t, onTab, chip, scrolls[t], twoPane = false) }
                     }
                     val bar: @Composable (Modifier) -> Unit = { m ->
                         Box(m) {
-                            if (tab == 3) PipelineFab(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 98.dp))
                             // shorter graph when the window is short, so the controls above keep some room
                             val graph = if (docked) (height * .18f).coerceIn(88.dp, 150.dp) else null
-                            FloatingNav(tab, onTab, home, layer, graph, onHeight, navFocus.align(Alignment.BottomCenter))
+                            FloatingNav(tabs(twoPane), shown, onTab, home, layer, graph, onHeight, navFocus.align(Alignment.BottomCenter))
                         }
                     }
                     if (wide) Row(Modifier.fillMaxSize()) {
@@ -233,27 +246,24 @@ private fun Screen(tab: Int, onTab: (Int) -> Unit, chip: String, scroll: ScrollS
     val header = !twoPane
     val shownChip = if (twoPane) null else chip
     when (tab) {
-        0 -> if (twoPane) Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(top = topGap(), bottom = navClearance())) { HomeExtras(onTab) }
-             else HomeScreen(onTab, chip, scroll)
-        1 -> SpaceScreen(shownChip, scroll, header)
-        2 -> ToneScreen(shownChip, scroll, header)
-        else -> PipelineScreen(shownChip, scroll, header)
+        Nav.HOME -> HomeScreen(onTab, chip, scroll)
+        Nav.SPACE -> SpaceScreen(shownChip, scroll, header)
+        Nav.TONE -> ToneScreen(shownChip, scroll, header)
+        else -> DynamicsScreen(shownChip, scroll, header)
     }
 }
 
-/** Unfolded left side: header, the large graph with its meters, and the visualizer in the room under it. */
+/** Unfolded left side: header, the graph with its meters in all the height that is left, and a slim visualizer under it. */
 @Composable
 private fun LeftPane(chip: String, modifier: Modifier) {
     val a = LocalAccent.current
-    BoxWithConstraints(modifier) {
-        val font = LocalDensity.current.fontScale
-        // header, card padding, axis and readout around the graph, then the smallest useful visualizer
-        val graph = (maxHeight - 56.dp - 40.dp - 100.dp * font - 190.dp).coerceIn(140.dp, 310.dp)
-        Column(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            HomeHeader(chip)
-            Box(Modifier.padding(start = 16.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(a.surface).padding(14.dp)) { GraphPanel(graph) }
-            VisualizerCard(Modifier.padding(start = 16.dp).fillMaxWidth().weight(1f))
+    val font = LocalDensity.current.fontScale
+    Column(modifier.navigationBarsPadding().padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        HomeHeader(chip)
+        Box(Modifier.padding(start = 16.dp).fillMaxWidth().weight(1f).clip(RoundedCornerShape(28.dp)).background(a.surface).padding(14.dp)) {
+            GraphPanel(null, Modifier.fillMaxSize(), oneLine = false)
         }
+        VisualizerCard(Modifier.padding(start = 16.dp).fillMaxWidth().height(132.dp + 48.dp * (font - 1f).coerceAtLeast(0f)))
     }
 }
 
@@ -284,7 +294,9 @@ private fun NavRail(tab: Int, onTab: (Int) -> Unit, home: FocusRequester, modifi
             .background(a.surface.copy(alpha = .72f)).border(1.dp, Color.White.copy(alpha = .09f), shape).focusGroup(),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
     ) {
-        TABS.forEach { item -> NavItem(item, item.first == tab, onTab, home, labels, Modifier.width(56.dp).heightIn(min = 52.dp), 10.sp, 2.dp) }
+        // large text shrinks to the rail instead of being cut off
+        val label = with(LocalDensity.current) { minOf(10.sp.toDp(), 11.dp).toSp() }
+        tabs(true).forEach { item -> NavItem(item, item.first == tab, onTab, home, labels, Modifier.width(60.dp).heightIn(min = 52.dp), label, 1.dp) }
     }
 }
 
@@ -305,7 +317,7 @@ private fun NavItem(item: Triple<Int, String, String>, sel: Boolean, onTab: (Int
 
 /** Semi-transparent pill that blurs whatever scrolls behind it (RenderEffect blur on API 31+, a plain scrim before that). */
 @Composable
-private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, home: FocusRequester, backdrop: GraphicsLayer, graph: Dp?, onHeight: (Int) -> Unit, modifier: Modifier) {
+private fun FloatingNav(items: List<Triple<Int, String, String>>, tab: Int, onTab: (Int) -> Unit, home: FocusRequester, backdrop: GraphicsLayer, graph: Dp?, onHeight: (Int) -> Unit, modifier: Modifier) {
     val a = LocalAccent.current
     val shape = RoundedCornerShape(34.dp)
     var pos by remember { mutableStateOf(Offset.Zero) }
@@ -330,7 +342,7 @@ private fun FloatingNav(tab: Int, onTab: (Int) -> Unit, home: FocusRequester, ba
         Column(Modifier.animateContentSize(spring(dampingRatio = .82f, stiffness = Spring.StiffnessMediumLow))) {
             if (graph != null) GraphPanel(graph, Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp))
             Row(Modifier.fillMaxWidth().heightIn(min = NAV_HEIGHT).padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
-                TABS.forEach { item -> NavItem(item, item.first == tab, onTab, home, true, Modifier.heightIn(min = 52.dp).widthIn(min = 72.dp), 11.sp, 10.dp) }
+                items.forEach { item -> NavItem(item, item.first == tab, onTab, home, true, Modifier.heightIn(min = 52.dp).widthIn(min = 72.dp), 11.sp, 8.dp) }
             }
         }
     }

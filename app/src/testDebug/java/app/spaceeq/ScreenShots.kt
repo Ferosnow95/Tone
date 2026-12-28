@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -74,6 +75,9 @@ class ScreenShots {
         Engine.playing.value = true
         Engine.players.value = listOf(PlayerRow(pkg, label, 41, 48000, PlayerState.PROCESSED, engine = if (youtube) EngineKind.SYSTEM else EngineKind.CAPTURE))
         Engine.ui.value = ui
+        Engine.updateProfile { app.spaceeq.core.Profile() }
+        Engine.autoEqSaved.value = emptyMap(); Engine.ddcSaved.value = emptyMap()
+        app.spaceeq.core.ReverbSupport.unavailable.value = false
         CaptureController.state.value = CaptureState(running = !youtube)
         CaptureController.meters.value = if (youtube) null else MeterSnapshot(
             listOf(-9f, -12f), listOf(1.8f, -4f), listOf(-.3f, -4f), listOf(2.4f, -2f), listOf(true, false), -2.1f, 0, 2.4f,
@@ -257,5 +261,149 @@ class ScreenShots {
         rule.runOnUiThread { PadTabs.step!!.invoke(1) }
         settle()
         assertEquals("Space", focused())
+    })
+
+    // ---- 0.3.2: menus
+
+    private fun exists(text: String) = rule.onAllNodes(androidx.compose.ui.test.hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
+
+    /** Scrolls the node into view through the semantics tree, then lets the frame settle. */
+    private fun reveal(text: String) {
+        rule.mainClock.autoAdvance = true
+        rule.onNodeWithText(text).performScrollTo()
+        rule.mainClock.autoAdvance = false
+        settle()
+    }
+
+    /** A popup or a sheet is a window of its own, so the whole screen is captured. */
+    @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
+    private fun screen(name: String) = com.github.takahirom.roborazzi.captureScreenRoboImage("build/shots/$name.png")
+
+    private fun save() {
+        val eq = app.spaceeq.core.AutoEqProfile("Sony WH-1000XM6", "oratory1990", "x", -6.2f, emptyList())
+        val hd = app.spaceeq.core.AutoEqProfile("Sennheiser HD 600", "crinacle", "y", -5.1f, emptyList())
+        Engine.autoEqSaved.value = mapOf(
+            Engine.route.value.key to app.spaceeq.core.AutoEqAssign(Engine.route.value.key, "WH-1000XM6", eq),
+            "desk" to app.spaceeq.core.AutoEqAssign("desk", "HD 600 on the desk amp", hd),
+        )
+        Engine.ddcSaved.value = mapOf("iem" to app.spaceeq.core.DdcAssign("iem", "Wired IEM", app.spaceeq.core.DdcData("Moondrop Aria", 48000, 8, List(app.spaceeq.core.Grid.N) { 0f })))
+    }
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun foldedDynamics() = shot("folded-dynamics", 4)
+    @Test @Config(sdk = [37], qualifiers = UNFOLDED) fun unfoldedDynamics() = shot("unfolded-dynamics", 4)
+    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun handheldDynamics() = shot("760x427-dynamics", 4)
+
+    /** Home is not offered when unfolded; the graph takes the left pane and the visualizer is a strip. */
+    @Test @Config(sdk = [37], qualifiers = UNFOLDED) fun unfoldedHasNoHome() = shot("unfolded-no-home", 0, check = {
+        assertTrue(!exists("Home"))
+        assertTrue(exists("Tone effects"))
+        val density = rule.activity.resources.displayMetrics.density
+        val graph = rule.onNode(hasContentDescription("Frequency graph", substring = true)).fetchSemanticsNode().boundsInRoot.height / density
+        val bars = rule.onNodeWithContentDescription("Space amount").fetchSemanticsNode().boundsInRoot.height / density
+        assertTrue("graph $graph dp", graph > 420)
+        assertTrue("bars $bars dp", bars in 30f..80f)
+    })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun dropdown() {
+        fake(false, UiSettings())
+        rule.setContent { CompositionLocalProvider(LocalStillFrame provides StillFrame(FloatArray(56) { .4f })) { SpaceEqRoot({}, 1, 0) } }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Room: Hall").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
+        assertTrue(exists("Cathedral"))
+        screen("folded-dropdown")
+        rule.onNodeWithText("Plate").performClick()
+        rule.waitForIdle()
+        assertEquals(app.spaceeq.core.RoomPreset.PLATE, Engine.profile.value.space.room)
+    }
+
+    private fun sheet(name: String) {
+        fake(false, UiSettings())
+        Engine.updateProfile { it.copy(switches = it.switches.copy(convolver = true), capture = it.capture.copy(convolverFile = "builtin:Church.flac")) }
+        rule.setContent { CompositionLocalProvider(LocalStillFrame provides StillFrame(FloatArray(56) { .4f })) { SpaceEqRoot({}, 1, 0) } }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Impulse response: Church").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
+        for (group in listOf("Rooms", "Surround", "Import")) assertTrue(group, exists(group))
+        screen(name)
+        rule.onNodeWithText("CorredHRTF_Surround1").performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
+        assertEquals("builtin:CorredHRTF_Surround1.wav", Engine.profile.value.capture.convolverFile)
+    }
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun sheetFolded() = sheet("folded-sheet")
+    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun sheetHandheld() = sheet("760x427-sheet")
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun appearance() = shot("folded-settings-appearance", 0, then = {
+        rule.onNodeWithContentDescription("Settings").performClick()
+    }, check = { assertTrue(exists("Appearance")); assertTrue(exists("Peak hold")) })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun savedOutputs() = shot("folded-settings-saved", 0, then = {
+        save()
+        rule.onNodeWithContentDescription("Settings").performClick()
+        settle()
+        rule.mainClock.autoAdvance = true
+        rule.onAllNodes(androidx.compose.ui.test.hasText("Forget"))[2].performScrollTo()
+        rule.mainClock.autoAdvance = false
+    }, check = { assertTrue(exists("HD 600 on the desk amp")); assertTrue(exists("Wired IEM")) })
+
+    /** The sound screen shows the profile of this output only. */
+    @Test @Config(sdk = [37], qualifiers = UNFOLDED) fun autoEqShowsOneProfile() = shot("unfolded-autoeq", 2, then = {
+        save()
+        Engine.autoEq.value = Engine.autoEqSaved.value[Engine.route.value.key]
+    }, check = {
+        assertTrue(exists("Sony WH-1000XM6"))
+        assertTrue(!exists("HD 600"))
+    })
+
+    private fun needsCapture(name: String) = shot(name, 1, youtube = true, then = {
+        repeat(8) {
+            rule.onRoot().performTouchInput { swipe(Offset(width * .75f, height * .45f), Offset(width * .75f, height * .08f), 200) }
+            rule.mainClock.advanceTimeBy(1500)
+        }
+    }, check = {
+        assertTrue(exists("Needs capture"))
+    })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun needsCaptureFolded() = needsCapture("folded-youtube-needs-capture")
+    @Test @Config(sdk = [37], qualifiers = UNFOLDED) fun needsCaptureUnfolded() = needsCapture("unfolded-youtube-needs-capture")
+
+    private fun failed() {
+        CaptureController.state.value = CaptureState(fallbacks = mapOf("com.spotify.music" to "recording refused by the system"))
+        Engine.players.value = Engine.players.value.map { it.copy(engine = EngineKind.SYSTEM) }
+        CaptureController.meters.value = null
+    }
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun captureFailureOnTone() = shot("folded-capture-failed", 2, then = { failed() }, check = { assertTrue(exists("Retry")) })
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun pipelineFromChip() = shot("folded-pipeline-failed", 2, then = {
+        failed()
+        settle()
+        rule.onNodeWithText("Spotify · System").performClick()
+    }, check = {
+        assertTrue(exists("Where Tone") || exists("Tone chain"))
+        rule.onNodeWithContentDescription("Back").assertExists()
+    })
+
+    @Test @Config(sdk = [37], qualifiers = HANDHELD) fun captureFailureHandheld() = shot("760x427-capture-failed", 2, then = { failed() }, check = ::checkCompact)
+
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun reverbUnavailable() = shot("folded-youtube-no-reverb", 1, youtube = true, then = {
+        app.spaceeq.core.ReverbSupport.unavailable.value = true
+    }, check = { assertTrue(exists("Not available on this device")) })
+
+    /** A card that is off starts closed; switching it on opens it, and closing it is remembered. */
+    @Test @Config(sdk = [37], qualifiers = FOLDED) fun cardsRememberTheirState() = shot("folded-cards", 4, then = {
+        assertTrue(exists("Night mode"))
+        rule.onNodeWithText("Compressor").performClick()
+        settle()
+        assertEquals(false, Engine.ui.value.cards["comp"])
+        assertTrue(!exists("Night mode"))
+        rule.onNodeWithText("Compressor").performClick()
+        settle()
+        assertTrue(exists("Night mode"))
+        rule.onNodeWithContentDescription("Dynamics on or off").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Compressor on or off").performClick()
+        settle()
+        assertTrue(!exists("Night mode"))
     })
 }

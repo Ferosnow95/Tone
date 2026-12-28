@@ -151,6 +151,7 @@ fun HomeScreen(onOpen: (Int) -> Unit, headerChip: String, scroll: ScrollState = 
 fun HomeHeader(chip: String, slim: Boolean = false) {
     val a = LocalAccent.current
     val st = rememberDebugState()
+    Column {
     Row(Modifier.fillMaxWidth().padding(start = if (slim) 8.dp else 20.dp, end = if (slim) 0.dp else 8.dp, top = if (slim) 0.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Tone", color = a.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
             modifier = Modifier.combinedClickable(onLongClick = { st.menu = true }, onClick = {}))
@@ -160,6 +161,8 @@ fun HomeHeader(chip: String, slim: Boolean = false) {
             SvgIcon(Icons24.SETTINGS, a.text, size = 22.dp)
         }
         Box { OverflowButton(st); DebugMenu(st) }
+    }
+    FailureLine(Modifier.padding(start = if (slim) 0.dp else 16.dp, end = if (slim) 0.dp else 16.dp, top = 4.dp))
     }
 }
 

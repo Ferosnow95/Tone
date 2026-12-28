@@ -131,10 +131,10 @@ fun captureMeters(): MeterSnapshot? {
 
 /**
  * The graph with its axis, the meter rail when capture runs, and the row of readout and buttons beneath.
- * With no [graphHeight] the graph takes the height that is left, and the row stays on one line.
+ * With no [graphHeight] the graph takes the height that is left, and by default the row stays on one line.
  */
 @Composable
-fun GraphPanel(graphHeight: Dp?, modifier: Modifier = Modifier) {
+fun GraphPanel(graphHeight: Dp?, modifier: Modifier = Modifier, oneLine: Boolean = graphHeight == null) {
     val meters = captureMeters()
     val enabled by Engine.enabled.collectAsState()
     val profile by Engine.profile.collectAsState()
@@ -152,7 +152,7 @@ fun GraphPanel(graphHeight: Dp?, modifier: Modifier = Modifier) {
                 else BoxWithConstraints(Modifier.fillMaxHeight()) { MeterRail(meters, maxHeight - 4.dp - 16.dp * LocalDensity.current.fontScale) }
             }
         }
-        ReadoutRow(meters, enabled && profile.isEffective(Toggle.EQ), enabled, comparing, oneLine = fill) { CompareHold.set(it) }
+        ReadoutRow(meters, enabled && profile.isEffective(Toggle.EQ), enabled, comparing, oneLine = oneLine) { CompareHold.set(it) }
     }
 }
 
@@ -423,6 +423,13 @@ private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boole
         ) { Text(if (short) "Preamp ↓" else "Lower preamp", color = a.onHot, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1) }
         ComparePill(comparing, onCompare, if (short) "Original" else "Hold: original", if (oneLine) m.heightIn(min = 48.dp) else m)
     }
+    val settings = LocalOpenSettings.current
+    // the graph's look is set in Settings; this goes straight there
+    val look: @Composable () -> Unit = {
+        Box(Modifier.size(width = 36.dp, height = 44.dp).clip(RoundedCornerShape(18.dp)).clickable(role = Role.Button, onClick = settings).semantics { contentDescription = "Graph settings" }, contentAlignment = Alignment.Center) {
+            SvgIcon(Icons24.SETTINGS, a.muted, size = 18.dp)
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = if (oneLine) 2.dp else 8.dp)) {
         val font = LocalDensity.current.fontScale
         val room = maxWidth
@@ -433,13 +440,16 @@ private fun ReadoutRow(meters: MeterSnapshot?, editable: Boolean, enabled: Boole
                 Text(if (f < 1000f) "${f.toInt()} Hz" else "${(f / 1000f).toInt()} kHz", color = a.text, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(Fmt.db1(profile.tone.gains[i]), color = a.muted, fontSize = 13.sp, lineHeight = 16.sp, maxLines = 1)
             } else text(Modifier.weight(1f))
-            val tight = if (excess > 0f) 340.dp else 220.dp
+            // the settings shortcut gives way first where the row is narrow
+            val shortcut = room >= 270.dp * font
+            val tight = (if (excess > 0f) 340.dp else 220.dp) + (if (shortcut) 44.dp else 0.dp)
             buttons(Modifier, room < tight * font)
+            if (shortcut) look()
         } else if (maxWidth >= 400.dp * font) Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            text(Modifier.weight(1f)); buttons(Modifier, false)
+            text(Modifier.weight(1f)); buttons(Modifier, false); look()
         } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             text(Modifier)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { buttons(Modifier.weight(1f), false) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { buttons(Modifier.weight(1f), room < 320.dp * font); look() }
         }
     }
 }

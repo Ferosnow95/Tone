@@ -56,7 +56,9 @@ fun DebugMenu(st: DebugState) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val verbose by Diag.verbose.collectAsState()
+    val pipeline = LocalOpenPipeline.current
     DropdownMenu(st.menu, { st.menu = false }) {
+        DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Pipeline") }, onClick = { st.menu = false; pipeline() })
         DropdownMenuItem(modifier = Modifier.focusBorder(), text = { Text("Share diagnostics") }, onClick = {
             st.menu = false
             Toast.makeText(ctx, "Collecting diagnostics…", Toast.LENGTH_SHORT).show()

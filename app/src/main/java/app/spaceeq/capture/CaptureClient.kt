@@ -21,8 +21,10 @@ class CaptureClient(private val ctx: Context, private val onDied: () -> Unit) {
     @Volatile private var latch: CountDownLatch? = null
     private val token = Binder()
     var lastError = ""; private set
-    /** The uid the helper reported with the last successful start. */
-    var helperUid = -1; private set
+    /** What each attempt said and what the audio stack logged, after a failed start. */
+    var lastDetail = ""; private set
+    /** The helper's uids, as it reported them with the last successful start. */
+    var helper = ""; private set
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -71,10 +73,15 @@ class CaptureClient(private val ctx: Context, private val onDied: () -> Unit) {
 
     /** The read end of the audio pipe, or null with [lastError] set. */
     fun start(uids: IntArray): ParcelFileDescriptor? {
+        lastDetail = ""
         if (!connect()) return null
-        return transact(CaptureUserService.TX_START, { it.writeIntArray(uids); it.writeStrongBinder(token) }) { r ->
-            if (r.readInt() != 0) ParcelFileDescriptor.CREATOR.createFromParcel(r).also { helperUid = r.readInt() }
-            else { lastError = r.readString() ?: "capture refused"; null }
+        val prefs = ctx.getSharedPreferences("capture", Context.MODE_PRIVATE)
+        return transact(CaptureUserService.TX_START, { it.writeIntArray(uids); it.writeStrongBinder(token); it.writeInt(prefs.getInt("way", -1)) }) { r ->
+            if (r.readInt() != 0) ParcelFileDescriptor.CREATOR.createFromParcel(r).also {
+                helper = r.readString().orEmpty()
+                prefs.edit().putInt("way", r.readInt()).apply()
+            }
+            else { lastError = r.readString() ?: "capture refused"; lastDetail = r.readString().orEmpty(); null }
         }
     }
 

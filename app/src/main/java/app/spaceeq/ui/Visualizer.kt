@@ -56,7 +56,7 @@ private fun tick(view: View, amount: Int) =
 fun VisualizerCard(modifier: Modifier = Modifier) {
     val a = LocalAccent.current
     val s = spaceSummary()
-    Column(modifier.clip(RoundedCornerShape(28.dp)).background(a.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier.clip(RoundedCornerShape(28.dp)).background(a.surface).padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(s.title, color = a.text, fontSize = 22.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -24,6 +24,7 @@ object JamesDspWrapper {
     external fun setConvolver(self: JamesDspHandle, enable: Boolean, impulseResponse: FloatArray, irChannels: Int, irFrames: Int): Boolean
     external fun loadHrtfBlobs(shortFlac: ByteArray, longFlac: ByteArray): Boolean
     external fun setCrossfeed(self: JamesDspHandle, enable: Boolean, mode: Int, customFcut: Int, customFeed: Int): Boolean
+    external fun setReverb(self: JamesDspHandle, enable: Boolean, preset: Int): Boolean
     external fun setStereoEnhancement(self: JamesDspHandle, enable: Boolean, level: Float): Boolean
 
     /** Looked up by name from native code. */

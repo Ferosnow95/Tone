@@ -9,6 +9,7 @@ class Prefs(ctx: Context) {
     var autostart: Boolean get() = sp.getBoolean("autostart", true); set(v) { sp.edit().putBoolean("autostart", v).apply() }
     var verbose: Boolean get() = sp.getBoolean("verbose", false); set(v) { sp.edit().putBoolean("verbose", v).apply() }
     var caps: String? get() = sp.getString("caps3", null); set(v) { sp.edit().putString("caps3", v).apply() }
+    var reverbMissing: String? get() = sp.getString("reverbMissing", null); set(v) { sp.edit().putString("reverbMissing", v).apply() }
     var virtRefused: String? get() = sp.getString("virtRefused", null); set(v) { sp.edit().putString("virtRefused", v).apply() }
     var setupDone: Boolean get() = sp.getBoolean("setupDone", false); set(v) { sp.edit().putBoolean("setupDone", v).apply() }
 

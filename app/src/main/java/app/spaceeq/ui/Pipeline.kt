@@ -1,5 +1,20 @@
 package app.spaceeq.ui
 
+import app.spaceeq.core.Layouts
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.clickable
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -91,6 +106,7 @@ fun PipelineScreen(chip: String?, scroll: androidx.compose.foundation.ScrollStat
     val meters by app.spaceeq.capture.CaptureController.meters.collectAsState()
     Column(Modifier.verticalScroll(scroll).padding(bottom = navClearance())) {
         if (header) ScreenHeader("Pipeline", "Where Tone sits in the audio path", null) else Box(Modifier.height(topGap()))
+        FailureLine(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
         Panes(left = {
             Text("Playing now", color = a.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
             if (players.isEmpty()) Node("Nothing playing", "Waiting for audio", null)
@@ -218,5 +234,36 @@ fun LogSheet(onClose: () -> Unit) {
         }
         Box(Modifier.matchParentSize()) { FocusRing() }
         }
+    }
+}
+
+/** Pipeline as a screen of its own, over the tabs: opened from the engine chip or the overflow menu. */
+@Composable
+fun PipelineOverlay(onClose: () -> Unit) {
+    val a = LocalAccent.current
+    androidx.activity.compose.BackHandler(onBack = onClose)
+    val back = remember { FocusRequester() }
+    val pad = padInUse()
+    LaunchedEffect(pad) { if (pad) runCatching { back.requestFocus() } }
+    BoxWithConstraints(Modifier.fillMaxSize().background(a.bg).statusBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).clickable(enabled = false) {}) {
+        CompositionLocalProvider(LocalLayout provides Layouts.of(maxWidth.value, maxHeight.value), LocalNavClearance provides 92.dp) {
+            Column(Modifier.fillMaxSize()) {
+                ScreenBar("Pipeline", back, onClose)
+                Box(Modifier.weight(1f)) { PipelineScreen(null, header = false) }
+            }
+            PipelineFab(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 20.dp))
+        }
+    }
+}
+
+/** Back button and title of a full screen. */
+@Composable
+fun ScreenBar(title: String, back: FocusRequester, onClose: () -> Unit) {
+    val a = LocalAccent.current
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.focusRequester(back).size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClose).semantics { contentDescription = "Back" }, contentAlignment = Alignment.Center) {
+            SvgIcon("M15 5l-7 7 7 7", a.text, size = 24.dp)
+        }
+        Text(title, color = a.text, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
     }
 }

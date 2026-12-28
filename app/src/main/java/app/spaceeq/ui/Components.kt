@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.sp
 
 val LocalAccent = compositionLocalOf { Accents.NEUTRAL }
 val LocalOpenSettings = compositionLocalOf<() -> Unit> { {} }
+val LocalOpenPipeline = compositionLocalOf<() -> Unit> { {} }
 
 @Composable
 fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
@@ -72,11 +74,18 @@ fun ScreenHeader(title: String, subtitle: String, chip: String?, modifier: Modif
     }
 }
 
+/** The current app and engine; opens the Pipeline screen. */
 @Composable
 fun AppChip(text: String, modifier: Modifier = Modifier) {
     val a = LocalAccent.current
-    Row(modifier.clip(RoundedCornerShape(14.dp)).background(a.surfaceHigh).padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(a.primary))
+    val open = LocalOpenPipeline.current
+    val failed = captureFailure() != null
+    Row(
+        modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(14.dp)).background(a.surfaceHigh).clickable(role = Role.Button, onClickLabel = "Open Pipeline", onClick = open)
+            .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (failed) SvgIcon(Icons24.WARNING, Accents.WARNING.primary, size = 14.dp) else Box(Modifier.size(10.dp).clip(CircleShape).background(a.primary))
         Text(text, color = a.text, fontSize = 13.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
@@ -117,7 +126,7 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
                 contentAlignment = Alignment.Center,
             ) {
                 // large text in a narrow pane shrinks to its segment instead of being cut off
-                val fit = with(LocalDensity.current) { minOf(14.sp.toDp(), maxWidth / 5).toSp() }
+                val fit = with(LocalDensity.current) { minOf(14.sp.toDp(), maxWidth / maxOf(5f, o.length * .64f)).toSp() }
                 Text(o, color = a.text, fontSize = fit, maxLines = 1, softWrap = false, fontWeight = if (i == selected) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
@@ -151,7 +160,7 @@ object Icons24 {
     const val HOME = "M4 11l8-7 8 7v9h-5v-6H9v6H4z"
     const val SPACE = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 4a5 5 0 1 1 0 10 5 5 0 0 1 0-10z"
     const val TONE = "M4 18V6M9 18v-8M14 18V9M19 18v-5"
-    const val PIPELINE = "M5 6h4v4H5zM15 14h4v4h-4zM9 8h4v8h2"
+    const val DYNAMICS = "M3 12h3l3-7 4 14 3-9 2 2h3"
     const val SETTINGS = "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4"
     const val REFRESH = "M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"
     const val WARNING = "M12 4L2.5 20h19zM12 10v4.5M12 17.2v.1"

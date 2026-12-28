@@ -118,6 +118,7 @@ class CaptureEngine(private val ctx: Context, private val sessionId: Int) {
         if (old == null || old.limiterThresholdDb != plan.limiterThresholdDb || old.limiterReleaseMs != plan.limiterReleaseMs)
             JamesDspWrapper.setLimiter(handle, plan.limiterThresholdDb, plan.limiterReleaseMs)
         if (old == null || old.widen != plan.widen) JamesDspWrapper.setStereoEnhancement(handle, plan.widen != null, (plan.widen ?: 0).toFloat())
+        if (old?.nativeReverb != plan.nativeReverb) gated { JamesDspWrapper.setReverb(handle, plan.nativeReverb != null, plan.nativeReverb ?: 0) }
         if (old?.crossfeedMode != plan.crossfeedMode) gated { crossfeed(plan.crossfeedMode) }
         if (old?.convolverFile != plan.convolverFile) {
             gated { convolver(plan.convolverFile) }

@@ -130,6 +130,8 @@ object Engine {
             ?.takeIf { it.probed && it.fingerprint == android.os.Build.FINGERPRINT }
         caps.value = DeviceCaps.current()
         VirtSupport.load(prefs.virtRefused); VirtSupport.persist = { prefs.virtRefused = it }
+        ReverbSupport.unavailable.value = prefs.reverbMissing == android.os.Build.FINGERPRINT
+        ReverbSupport.persist = { prefs.reverbMissing = if (it) android.os.Build.FINGERPRINT else null }
         recomputeActive()
     }
 
@@ -231,6 +233,12 @@ object Engine {
         setDdc(d); return Result.success(d)
     }
 
+    /** Drops the DDC saved for one output, from the list in Settings. */
+    fun forgetDdc(key: String) {
+        ddcSaved.value = ddcSaved.value - key; prefs.ddcDevices = DdcStore.toJson(ddcSaved.value)
+        recomputeActive(); requestReassert(null, "ddc changed")
+    }
+
     fun clearDdc() {
         val r = route.value
         DdcStore.lookup(ddcSaved.value, r)?.let { ddcSaved.value = ddcSaved.value - it.key; prefs.ddcDevices = DdcStore.toJson(ddcSaved.value) }
@@ -301,11 +309,11 @@ object Engine {
     fun endGesture() = Diag.endGesture()
 
     /** Forgets the cached capability probe; the next chain creation probes again. */
-    fun reprobe() { DeviceCaps.active = null; prefs.caps = null; VirtSupport.clear(); caps.value = DeviceCaps.DEFAULT; reattach() }
+    fun reprobe() { DeviceCaps.active = null; prefs.caps = null; VirtSupport.clear(); ReverbSupport.clear(); caps.value = DeviceCaps.DEFAULT; reattach() }
 
     /** Probes once, after the first successful reverb create (the probe needs a live reverb). */
     private fun probeCaps(chain: SessionChain) {
-        if (DeviceCaps.active?.probed == true || chain.reverb.fx == null) return
+        if (DeviceCaps.active?.probed == true || chain.reverb.fx == null || chain.presetReverb) return
         val c = runCatching { DeviceCapsProbe.run(chain) }.getOrNull() ?: return
         DeviceCaps.active = c; caps.value = c; prefs.caps = c.toJson().toString()
         chain.forgetAll()

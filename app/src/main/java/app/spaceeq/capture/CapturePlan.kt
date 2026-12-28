@@ -18,6 +18,8 @@ data class CapturePlan(
     val crossfeedMode: Int?, val widen: Int?, val convolverFile: String?,
     /** Effects for the output session (reverb, virtualizer, dynamics and their guard limiter), null when none is on. */
     val session: EffectPlan?,
+    /** libjamesdsp reverb preset, used when no Android reverb attaches to the output session. */
+    val nativeReverb: Int? = null,
 ) {
     companion object {
         /** The native limiter cannot be removed; with the limiter off it only catches overs. */

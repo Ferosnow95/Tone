@@ -16,13 +16,16 @@ data class UiSettings(
     val spectrumSpeed: Int = 5,     // 1..10
     val peakHold: Boolean = true,
     val hero: Int = 0,              // index into HeroShapes.NAMES
+    /** Effect cards the user opened (true) or closed (false) while their effect was on. */
+    val cards: Map<String, Boolean> = emptyMap(),
 ) {
     /** Amplitude multiplier for the shape's reaction to the music. */
     val amplitude: Float get() = if (reduceMotion) 0f else when (motion) { 0 -> .35f; 1 -> .65f; else -> 1f }
 
     fun toJson(): String = JSONObject().put("motion", motion).put("speed", speed.toDouble()).put("size", size.toDouble())
         .put("reduce", reduceMotion).put("indicator", indicator).put("match", matchApp).put("theme", theme)
-        .put("spec", spectrumStyle).put("specOver", spectrumOver).put("specSpeed", spectrumSpeed).put("peak", peakHold).put("hero", hero).toString()
+        .put("spec", spectrumStyle).put("specOver", spectrumOver).put("specSpeed", spectrumSpeed).put("peak", peakHold).put("hero", hero)
+        .put("cards", JSONObject().also { o -> cards.forEach { (k, v) -> o.put(k, v) } }).toString()
 
     companion object {
         val SPECTRUM_STYLES = listOf("Bars", "Filled", "Line", "Off")
@@ -36,6 +39,7 @@ data class UiSettings(
                 o.optInt("indicator", 0).coerceIn(0, 3), o.optBoolean("match", true), o.optString("theme", "graphite").takeIf { it in THEMES } ?: "graphite",
                 o.optInt("spec", 0).coerceIn(0, SPECTRUM_OFF), o.optBoolean("specOver", false), o.optInt("specSpeed", 5).coerceIn(1, 10),
                 o.optBoolean("peak", true), o.optInt("hero", 0).coerceIn(0, HeroShapes.NAMES.size - 1),
+                o.optJSONObject("cards")?.let { c -> c.keys().asSequence().associateWith { c.optBoolean(it) } } ?: emptyMap(),
             )
         }.getOrDefault(UiSettings())
     }
